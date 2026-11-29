@@ -75,10 +75,12 @@
       amount of waiting fixes, retrying hourly forever would burn 27 minutes an
       hour indefinitely. `MaxAttempts` caps the launches per failure, after
       which the next scheduled run is the right remedy rather than more
-      hammering. Each counter resets on the thing it is trying to achieve --
-      the weekly's on a successful weekly, the daily's on results arriving --
-      not on each run: starting a task moves `LastRunTime`, so anchoring on
-      that would reset every attempt and never cap anything.
+      hammering. The weekly's counter resets on a successful weekly, not on
+      each run: starting a task moves `LastRunTime`, so anchoring on that would
+      reset every attempt and never cap anything. The daily's is a rolling
+      window with a minimum gap -- see `$MinNudgeGapHours` -- because "reset
+      when the results arrive" never happens across a busy weekend, where
+      something is always owed.
 
     Register it with `scripts/register_weekly_retry.ps1`.
 
@@ -114,10 +116,16 @@ param(
     # Six launches, not unlimited: see the last guard above.
     [int] $MaxAttempts = 6,
     # Fewer for the daily, because its trigger is softer. A stale result can
-    # mean the source has not published yet rather than that we failed to ask,
-    # and three hourly attempts is enough to catch a recovery without spending
-    # the afternoon re-asking a source that has nothing new.
+    # mean the source has not published yet rather than that we failed to ask.
+    # At most this many launches in any rolling twenty-four hours.
     [int] $MaxDailyAttempts = 3,
+    # And no two closer than this. The cap used to be a plain count that reset
+    # only when nothing was owed, and on 2026-11-28 all three launches went at
+    # 00:10, 00:20 and 01:10 -- before FBref had Saturday's scores. A weekend
+    # always owes something, so the count never reset and this stood down for
+    # the next 36 runs. Four hours spreads the day's launches across the span
+    # in which a result is actually likely to appear.
+    [int] $MinNudgeGapHours = 4,
     # How far back an unsettled fixture still counts as news.
     #
     # Not unbounded, and this is the difference between a trigger that heals
@@ -451,27 +459,49 @@ if ($usable.Count -eq 0) {
     exit 0
 }
 
-$nudges = 0
+# The state file holds one launch time per line. Anything else in it -- the
+# bare count this used to write -- does not parse and is ignored.
+$now = Get-Date
+$recent = @()
 if (Test-Path $dailyState) {
-    $raw = (Get-Content $dailyState -Raw).Trim()
-    [void][int]::TryParse($raw, [ref] $nudges)
+    foreach ($line in @(Get-Content $dailyState)) {
+        $when = [datetime]::MinValue
+        $ok = [datetime]::TryParseExact(
+            "$line".Trim(), "s",
+            [System.Globalization.CultureInfo]::InvariantCulture,
+            [System.Globalization.DateTimeStyles]::None, [ref] $when
+        )
+        if ($ok -and ($now - $when).TotalHours -lt 24) { $recent += $when }
+    }
 }
-if ($nudges -ge $MaxDailyAttempts) {
+if ($recent.Count -ge $MaxDailyAttempts) {
     Write-Line (
-        "started the daily $nudges time(s) with the results sources reachable and " +
-        "$unsettled fixture(s) are still unsettled, so the gap is not ours to " +
-        "close; waiting for the scheduled run. The source may simply not have " +
-        "published them yet -- check logs/daily-*.log."
+        "started the daily $($recent.Count) time(s) in the last 24 hours and " +
+        "$unsettled fixture(s) are still unsettled; no more until one of those " +
+        "ages out. The source may simply not have published them yet -- check " +
+        "logs/daily-*.log."
     )
     exit 0
 }
+if ($recent.Count -gt 0) {
+    $last = ($recent | Sort-Object | Select-Object -Last 1)
+    $next = $last.AddHours($MinNudgeGapHours)
+    if ($now -lt $next) {
+        Write-Line (
+            "$unsettled fixture(s) still unsettled; last started the daily at " +
+            "$($last.ToString('HH:mm')), next not before $($next.ToString('HH:mm'))"
+        )
+        exit 0
+    }
+}
 
-$nudges += 1
-Set-Content -Path $dailyState -Value $nudges
+$recent += $now
+Set-Content -Path $dailyState -Value @($recent | ForEach-Object { $_.ToString("s") })
 Write-Line (
     "$unsettled fixture(s) played in the last $ResultWindowDays day(s) are " +
     "unsettled and " + ($usable -join ", ") +
-    " is serving; starting '$DailyTaskName' (nudge $nudges of $MaxDailyAttempts)"
+    " is serving; starting '$DailyTaskName' " +
+    "(nudge $($recent.Count) of $MaxDailyAttempts in 24 hours)"
 )
 Start-ScheduledTask -TaskName $DailyTaskName
 exit 0

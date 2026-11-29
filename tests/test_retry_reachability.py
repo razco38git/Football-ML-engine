@@ -248,3 +248,17 @@ def test_both_decisions_apply_the_exemption(source: str) -> None:
     """Exempting FBref from one decision and not the other would leave it
     blocking whichever was missed."""
     assert source.count("-SkipStatus $ReachabilityOnly") == 2
+
+
+def test_the_daily_cap_is_a_rolling_window_not_a_count_that_waits_for_zero(source: str) -> None:
+    """On 2026-11-28 three launches went within an hour and the count never
+    reset, because a weekend always owes something: it stood down for 36 runs."""
+    assert "TotalHours -lt 24" in source, "old launches never age out of the cap"
+    assert "$nudges" not in source, "the plain counter is back"
+
+
+def test_daily_launches_are_spaced(source: str) -> None:
+    """All three went before the source had published anything."""
+    gap = [line for line in source.splitlines() if "$MinNudgeGapHours = " in line]
+    assert gap, "launches can be spent back to back again"
+    assert "AddHours($MinNudgeGapHours)" in source, "the gap is declared but not applied"
