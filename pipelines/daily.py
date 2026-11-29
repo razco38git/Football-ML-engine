@@ -274,10 +274,10 @@ def _run(args: argparse.Namespace, started: float) -> int:
     # fetch at 09:28 with sixteen of the previous day's predictions unsettled.
     #
     # Settling needs none of it. It reads the schedule -- five pages, cached for
-    # twelve hours -- and the history already on disk. The expensive step exists
-    # for the *projection*; Recent results, Prediction Accuracy and Discover
-    # only need the cheap one, and now get it about a minute in rather than
-    # twenty-five.
+    # twelve hours, or one hour while a recent result is still missing -- and
+    # the history already on disk. The expensive step exists for the
+    # *projection*; Recent results, Prediction Accuracy and Discover only need
+    # the cheap one, and now get it a few minutes in rather than twenty-five.
     published = False
     try:
         run_step(SETTLE_ONLY)

@@ -78,6 +78,28 @@ COMPETITION_HORIZON_DAYS = 21
 #: the age test is done here against the files soccerdata writes.
 SCHEDULE_MAX_AGE = timedelta(hours=12)
 
+#: How young a page must be before a **missing score** on it is believed.
+#:
+#: The twelve hours above is an argument about fixtures, and `played_results`
+#: reads the same pages for something that changes by the hour. On 2026-11-29
+#: the pages were scraped at 01:29, before FBref had Saturday's scores -- 553
+#: matches played. That copy was then trusted until the afternoon: the daily
+#: settled Friday only at 12:39 and again at 13:12, while a scrape of the same
+#: pages minutes later held 573. Twenty matches, the whole of Saturday, were
+#: missing from the site although the source had them.
+#:
+#: So when a fixture is overdue a score, the page is re-read if it is older than
+#: this. When nothing is overdue the twelve-hour copy stands, and a normal day
+#: scrapes no more than before.
+RESULTS_MAX_AGE = timedelta(hours=1)
+
+#: How many days back an unscored fixture still counts as owed a result.
+#:
+#: Bounded because some never get one. A postponed or abandoned match keeps its
+#: original row, past and unscored, for the rest of the season, and counting
+#: those would re-scrape every hour for good.
+RESULTS_OVERDUE_DAYS = 3
+
 #: FBref writes scores with an en-dash. A row with no score is unplayed, which
 #: is exactly what this module is for -- but a parse that quietly fails would
 #: mark *every* fixture unplayed, so the dash characters are matched explicitly.
@@ -245,10 +267,26 @@ def window_fixtures(
     return window.drop(columns=_RESULT_ONLY, errors="ignore").reset_index(drop=True)
 
 
+def overdue_results(schedule: pd.DataFrame, today: pd.Timestamp | None = None) -> int:
+    """Recent fixtures dated before today that the schedule has no score for.
+
+    Today's are not counted: they may not have kicked off, and the schedule
+    carries a date rather than a kick-off time. See
+    :data:`RESULTS_OVERDUE_DAYS` for the other end.
+    """
+    if schedule.empty:
+        return 0
+    today = (today or pd.Timestamp.today()).normalize()
+    oldest = today - pd.Timedelta(days=RESULTS_OVERDUE_DAYS)
+    owed = (~schedule["played"]) & (schedule["Date"] < today) & (schedule["Date"] >= oldest)
+    return int(owed.sum())
+
+
 def played_results(
     leagues: list[str] | None = None,
     seasons: list[str] | None = None,
     max_age: timedelta | None = SCHEDULE_MAX_AGE,
+    today: pd.Timestamp | None = None,
 ) -> pd.DataFrame:
     """Matches FBref has a score for, shaped like the results table.
 
@@ -263,8 +301,26 @@ def played_results(
         ``League``, ``Season``, ``Date``, ``HomeTeam``, ``AwayTeam``, ``FTHG``,
         ``FTAG``, ``FTR``. Empty when soccerdata is missing or nothing is
         played, so a caller can treat it as "nothing to add".
+
+    A cached page is re-read when it is more than :data:`RESULTS_MAX_AGE` old
+    and still lacks a score for a recent fixture. If that second read fails, the
+    first answer is returned: older results are better than none.
     """
     schedule = fetch_schedule(leagues, seasons, max_age=max_age)
+    owed = overdue_results(schedule, today)
+    if owed and max_age is not None and max_age > RESULTS_MAX_AGE:
+        logger.info(
+            "%d recent fixture(s) have no score yet; not trusting a schedule page older than %s",
+            owed,
+            RESULTS_MAX_AGE,
+        )
+        try:
+            fresher = fetch_schedule(leagues, seasons, max_age=RESULTS_MAX_AGE)
+        except Exception as exc:  # noqa: BLE001 - keep the results already in hand
+            logger.warning("Could not re-read the schedule (%s); using the cached copy", exc)
+        else:
+            if not fresher.empty:
+                schedule = fresher
     if schedule.empty:
         return schedule.drop(columns=["played"], errors="ignore").assign(FTR=[])
 
