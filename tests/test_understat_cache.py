@@ -249,3 +249,21 @@ def test_a_rebuild_from_cache_says_what_is_wrong_instead_of_a_json_error(
 
     with pytest.raises(uc.UnusablePayloadError, match=r"league_3_season_2026\.json"):
         ingest.fetch_player_seasons(["D1"], ["2627"], understat_from_cache=True)
+
+
+def test_stored_seasons_load_even_when_the_site_is_unreachable(tmp_path: Path) -> None:
+    """soccerdata visits the homepage before reading anything, stored or not.
+    With the host down that made the finished seasons on disk unreadable."""
+
+    class _Down:
+        def get(self, url: str, **_: object) -> None:
+            raise ConnectionError("no route to understat.com")
+
+    stored = tmp_path / "league_1_season_2025.json"
+    stored.write_bytes(league_payload("kept"))
+    reader = uc.understat_reader(["ENG-Premier League"], ["2526"], data_dir=tmp_path)
+    reader._session = _Down()
+
+    reader._ensure_cookies()
+
+    assert reader._request_api(URL, stored, no_cache=False).read() == stored.read_bytes()

@@ -35,10 +35,13 @@ from __future__ import annotations
 import functools
 import io
 import json
+import logging
 from pathlib import Path
 from typing import IO, Any
 
 from footballml.atomic import write_bytes
+
+logger = logging.getLogger(__name__)
 
 #: The league-season files, which are the ones the ratings are built from.
 LEAGUE_PAYLOADS = "league_*_season_*.json"
@@ -101,6 +104,17 @@ def _guarded_class() -> type:
     # accepts through `cls.__name__`, so a subclass called anything else finds
     # no leagues at all and fails with an error that points nowhere near here.
     class Understat(sd.Understat):
+        def _ensure_cookies(self) -> None:
+            # soccerdata visits the homepage before it will read even a stored
+            # file, so with the site unreachable the finished seasons -- all on
+            # disk -- could not be loaded either. A stored file needs no cookie,
+            # and a request that does will fail on its own, where the guard
+            # below handles it.
+            try:
+                super()._ensure_cookies()
+            except Exception as exc:  # noqa: BLE001 - any transport failure
+                logger.warning("Understat's homepage did not answer (%s)", exc)
+
         def _request_api(
             self, url: str, filepath: Path | None = None, no_cache: bool = False
         ) -> IO[bytes]:
