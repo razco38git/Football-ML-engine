@@ -24,6 +24,7 @@ import sys
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -421,3 +422,110 @@ def test_the_report_threshold_is_past_the_longest_run_on_record() -> None:
     """The constant and its justification cannot drift apart: 5h 56m on
     2026-10-19 is the longest weekly recorded, and it must not warn."""
     assert _lock.REPORT_AFTER_SECONDS > 356 * 60
+
+
+# --- said once, not on every poll --------------------------------------------
+#
+# The weekly waits ten minutes for the lock, asking every two seconds. On
+# 2026-11-30 it printed the "held for 19.3 hours" warning on each of those
+# polls, advising whoever was watching to stop a daily that was healthy: the
+# laptop had slept for most of the 19 hours and the run had carried on.
+
+
+def _fake_clock(monkeypatch, on_poll=lambda n: None) -> list[int]:
+    """Let a ten-minute wait pass at once. Returns a list with one entry per poll."""
+    now = [0.0]
+    polls: list[int] = []
+
+    def sleep(seconds: float) -> None:
+        now[0] += seconds
+        polls.append(len(polls) + 1)
+        on_poll(len(polls))
+
+    fake = SimpleNamespace(time=time.time, sleep=sleep, monotonic=lambda: now[0])
+    monkeypatch.setattr(_lock, "time", fake)
+    return polls
+
+
+def _reports(caplog, phrase: str) -> list[str]:
+    return [r.getMessage() for r in caplog.records if phrase in r.getMessage()]
+
+
+def test_a_whole_wait_reports_a_long_held_lock_once(lock_in_tmp, monkeypatch, caplog) -> None:
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        lock_in_tmp.write_text(_lock_text(child.pid, datetime.now(UTC)), encoding="utf-8")
+        _age(lock_in_tmp, _lock.REPORT_AFTER_SECONDS + 60)
+        polls = _fake_clock(monkeypatch)
+
+        with (
+            caplog.at_level(logging.WARNING, logger="pipelines._lock"),
+            _lock.refresh_lock("weekly", wait_seconds=600) as acquired,
+        ):
+            assert acquired is False
+
+        assert len(polls) == 300, "the wait did not poll as the weekly does"
+        assert len(_reports(caplog, "wedged")) == 1
+    finally:
+        child.kill()
+        child.wait()
+
+
+def test_a_new_holder_is_reported_afresh(lock_in_tmp, monkeypatch, caplog) -> None:
+    """Once per holder, not once ever: a different stuck job is different news."""
+    first = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    second = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+
+        def hold(pid: int) -> None:
+            lock_in_tmp.write_text(_lock_text(pid, datetime.now(UTC)), encoding="utf-8")
+            _age(lock_in_tmp, _lock.REPORT_AFTER_SECONDS + 60)
+
+        hold(first.pid)
+        _fake_clock(monkeypatch, on_poll=lambda n: hold(second.pid) if n == 5 else None)
+
+        with (
+            caplog.at_level(logging.WARNING, logger="pipelines._lock"),
+            _lock.refresh_lock("weekly", wait_seconds=40) as acquired,
+        ):
+            assert acquired is False
+
+        said = _reports(caplog, "wedged")
+        assert len(said) == 2
+        assert str(first.pid) in said[0]
+        assert str(second.pid) in said[1]
+    finally:
+        for child in (first, second):
+            child.kill()
+            child.wait()
+
+
+def test_unknown_liveness_is_also_said_once(lock_in_tmp, monkeypatch, caplog) -> None:
+    lock_in_tmp.write_text(_lock_text(4321, datetime.now(UTC)), encoding="utf-8")
+    monkeypatch.setattr(_lock, "_process", lambda pid: (None, None))
+    polls = _fake_clock(monkeypatch)
+
+    with (
+        caplog.at_level(logging.WARNING, logger="pipelines._lock"),
+        _lock.refresh_lock("weekly", wait_seconds=60) as acquired,
+    ):
+        assert acquired is False
+
+    assert len(polls) > 1
+    assert len(_reports(caplog, "Cannot determine")) == 1
+
+
+def test_the_report_says_sleep_is_counted(lock_in_tmp, caplog) -> None:
+    """Without it, 19 hours of mostly-closed lid reads as a stuck job."""
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        lock_in_tmp.write_text(_lock_text(child.pid, datetime.now(UTC)), encoding="utf-8")
+        _age(lock_in_tmp, _lock.REPORT_AFTER_SECONDS + 60)
+
+        with caplog.at_level(logging.WARNING, logger="pipelines._lock"):
+            _lock._is_stale(lock_in_tmp)
+
+        assert "asleep" in caplog.text
+    finally:
+        child.kill()
+        child.wait()

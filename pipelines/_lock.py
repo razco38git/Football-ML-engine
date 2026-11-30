@@ -63,6 +63,11 @@ STALE_AFTER_SECONDS = 3600.0
 #: notices, and nothing was telling anybody. Eight hours is comfortably past
 #: the longest run on record (5h 56m on 2026-10-19) and short enough that one
 #: missed weekly surfaces before the next.
+#:
+#: The age is wall-clock time since the lock was taken, so it **includes
+#: sleep**. On 2026-11-30 a healthy daily read 19.3 hours: the lid was closed
+#: part-way through at 15:16 and it carried on at 09:50 the next morning. The
+#: report therefore says so rather than implying the job is stuck.
 REPORT_AFTER_SECONDS = 8 * 3600.0
 
 _STILL_ACTIVE = 259
@@ -159,8 +164,26 @@ def _process(pid: int | None) -> tuple[bool | None, float | None]:
     return True, None  # POSIX: liveness without identity
 
 
-def _is_stale(path: Path) -> bool:
+def _first_time(reported: set[str] | None, key: str) -> bool:
+    """Whether the caller has not been told this yet. Without a record, always.
+
+    The waiting weekly asks about the same lock every two seconds, and on
+    2026-11-30 printed the same warning on every one of those polls. ``key``
+    carries the lock's contents, so a new holder is reported afresh.
+    """
+    if reported is None:
+        return True
+    if key in reported:
+        return False
+    reported.add(key)
+    return True
+
+
+def _is_stale(path: Path, reported: set[str] | None = None) -> bool:
     """True if the lock is abandoned rather than held.
+
+    ``reported`` is a caller's record of the warnings already given, so that
+    polling the same lock says each thing once; see :func:`_first_time`.
 
     =============================== ==========================================
     lock state                      decision
@@ -189,12 +212,13 @@ def _is_stale(path: Path) -> bool:
     if running is False:
         return True
     if running is None:
-        logger.warning(
-            "Cannot determine whether %s is still running; keeping the lock. "
-            "Delete %s by hand if that run is known to be gone.",
-            _describe(path),
-            path,
-        )
+        if _first_time(reported, f"unknown:{_describe(path)}"):
+            logger.warning(
+                "Cannot determine whether %s is still running; keeping the lock. "
+                "Delete %s by hand if that run is known to be gone.",
+                _describe(path),
+                path,
+            )
         return False
     if created is not None and since is not None and created > since + _IDENTITY_TOLERANCE_SECONDS:
         logger.warning(
@@ -210,12 +234,15 @@ def _is_stale(path: Path) -> bool:
     # -- correctly, because breaking it is the dangerous move. The failure mode
     # it leaves is silence: every later run declines, forever, and the only
     # symptom is a site that stops updating. So say so.
-    if age > REPORT_AFTER_SECONDS:
+    if age > REPORT_AFTER_SECONDS and _first_time(reported, f"long:{_describe(path)}"):
         logger.warning(
             "The refresh lock has been held by %s for %.1f hours, which is "
-            "past any run on record (the longest is 5h 56m, 2026-10-19). The "
-            "owner is still alive, so it is being left alone. If that process "
-            "is wedged, stop pid %d and delete %s.",
+            "past any run on record (the longest is 5h 56m, 2026-10-19). That "
+            "includes any time the computer was asleep, so it does not by "
+            "itself mean the run is stuck. The owner is still alive, so it is "
+            "being left alone. Only if it is wedged -- neither it nor the steps "
+            "it started using CPU or writing to the log -- stop pid %d and "
+            "delete %s.",
             _describe(LOCK_PATH),
             age / 3600.0,
             pid,
@@ -287,6 +314,7 @@ def refresh_lock(owner: str, wait_seconds: float = 0.0) -> Iterator[bool]:
     LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
     deadline = time.monotonic() + wait_seconds
     held = False
+    reported: set[str] = set()
 
     while True:
         try:
@@ -294,7 +322,7 @@ def refresh_lock(owner: str, wait_seconds: float = 0.0) -> Iterator[bool]:
             # lock, and two processes cannot both succeed.
             fd = os.open(LOCK_PATH, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
         except FileExistsError:
-            if _is_stale(LOCK_PATH):
+            if _is_stale(LOCK_PATH, reported):
                 _recover()
                 continue
             if time.monotonic() >= deadline:
