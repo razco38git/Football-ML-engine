@@ -53,8 +53,10 @@ import unicodedata
 import pandas as pd
 
 from footballml.browser import headless
+from footballml.ingest.matchhistory import current_season_label
 from footballml.ingest.understat import UNDERSTAT_LEAGUES
 from footballml.players import cache
+from footballml.players.fbref_pages import fbref_reader
 
 logger = logging.getLogger(__name__)
 
@@ -404,12 +406,13 @@ def fetch_fbref_stats(
         ``League``, ``Season``, ``Team``, ``Player`` plus per-90 defensive and
         goalkeeping rates.
     """
-    import soccerdata as sd  # imported lazily: pulls a heavy browser stack
-
     codes = leagues or sorted(UNDERSTAT_LEAGUES)
     names = [UNDERSTAT_LEAGUES[c] for c in codes]
     inverse = {v: k for k, v in UNDERSTAT_LEAGUES.items()}
-    fb = sd.FBref(leagues=names, seasons=seasons, headless=headless())
+    # The season actually being played, not merely the latest one asked for:
+    # only its pages go stale.
+    in_progress = current_season_label(pd.Timestamp.today())
+    fb = fbref_reader(names, seasons, in_progress, headless=headless())
     current_season = max(seasons) if seasons else None
     cached_seasons: list[str] = []
 
@@ -438,7 +441,7 @@ def fetch_fbref_stats(
             reader = (
                 fb
                 if season is None
-                else sd.FBref(leagues=names, seasons=season, headless=headless())
+                else fbref_reader(names, season, in_progress, headless=headless())
             )
             try:
                 raw = reader.read_player_season_stats(stat_type).reset_index()

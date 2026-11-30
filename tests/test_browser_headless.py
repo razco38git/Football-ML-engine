@@ -39,7 +39,8 @@ def _reader_constructions() -> list[tuple[str, int, ast.Call]]:
                     continue
                 func = node.func
                 name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
-                if name == "FBref" or name.startswith("_FBrefWith"):
+                # `fbref_reader` builds the one that refreshes player pages.
+                if name in ("FBref", "fbref_reader") or name.startswith("_FBrefWith"):
                     found.append((str(path.relative_to(ROOT)), node.lineno, node))
     return found
 
