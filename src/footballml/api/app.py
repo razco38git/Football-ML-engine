@@ -108,6 +108,7 @@ from footballml.models.evaluate import (
     odds_implied_probs,
 )
 from footballml.models.match_model import OUTCOMES, TOP_SCORES, feature_columns
+from footballml.players.fallback import STAND_IN_SOURCES
 from footballml.players.gems import (
     INCOMPLETE_SEASONS,
     MIN_MINUTES,
@@ -2075,6 +2076,8 @@ def _to_player(row: pd.Series, percentiles: dict[str, float] | None = None) -> P
         rating=num("rating", int),
         rated=bool(row.get("rated", False)),
         unrated_reason=(None if pd.isna(row.get("unrated_reason")) else str(row["unrated_reason"])),
+        # Files built before the column existed carry only Understat rows.
+        source=row["source"] if row.get("source") in STAND_IN_SOURCES else "understat",
         fifa_overall=num("fifa_overall", int),
         performance_rating=num("performance_rating", int),
         fifa_on_our_scale=num("fifa_on_our_scale", int),
@@ -2164,6 +2167,19 @@ def players(
     # the page still has to say which season it ended up showing.
     shown = str(season or _default_season(rows))
     rows = rows[rows["Season"].astype(str) == shown]
+    # Judged on the whole season, before the filters: an empty search result
+    # does not make the season less provisional.
+    stand_in = (
+        rows[rows["source"].isin(STAND_IN_SOURCES)] if "source" in rows.columns else rows.head(0)
+    )
+    provisional = not stand_in.empty
+    best = None
+    if provisional:
+        best = "bzzoiro" if (stand_in["source"] == "bzzoiro").any() else "fbref"
+    ea_weight = None
+    if provisional and "fifa_weight_used" in stand_in.columns:
+        median = stand_in["fifa_weight_used"].median()
+        ea_weight = None if pd.isna(median) else round(float(median), 2)
 
     if league:
         rows = rows[rows["League"] == league]
@@ -2208,6 +2224,9 @@ def players(
         players=[_to_player(r) for _, r in rows.iloc[offset : offset + limit].iterrows()],
         seasons=sorted({str(s) for s in state.players["Season"].dropna().unique()}, reverse=True),
         season=shown,
+        provisional=provisional,
+        provisional_ea_weight=ea_weight,
+        provisional_source=best,
     )
 
 
@@ -2377,6 +2396,21 @@ def _ordering(rows: pd.DataFrame) -> str:
     return "measured" if share >= SEASON_COVERAGE else "pre-season"
 
 
+def _stand_in_source(players: pd.DataFrame, season: str | None) -> str | None:
+    """The best stand-in behind a season's player ratings, or ``None``.
+
+    Team ratings carry no source of their own: they are provisional exactly when
+    the players they are built from are. See `footballml.players.fallback`.
+    """
+    if season is None or players.empty or "source" not in players.columns:
+        return None
+    now = players[players["Season"].astype(str) == str(season)]
+    found = set(now["source"].dropna()) & set(STAND_IN_SOURCES)
+    if not found:
+        return None
+    return "bzzoiro" if "bzzoiro" in found else "fbref"
+
+
 @app.get("/teams", response_model=TeamStrengthPage)
 def teams(
     league: str | None = Query(None, description="Division code, e.g. E0"),
@@ -2419,7 +2453,11 @@ def teams(
         value = row.get(column)
         return None if value is None or pd.isna(value) else int(value)
 
+    stand_in = _stand_in_source(state.players, shown)
+
     return TeamStrengthPage(
+        provisional=stand_in is not None,
+        provisional_source=stand_in,
         teams=[
             TeamStrength(
                 team=str(r["Team"]),

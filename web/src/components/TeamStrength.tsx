@@ -276,6 +276,24 @@ export default function TeamStrength() {
         </p>
       </div>
 
+      {data?.provisional && data.season && (
+        <div role="note" className="mb-5 text-sm leading-relaxed rounded-xl p-4"
+             style={{ background: 'var(--card)', border: '1px solid #ffb300',
+                      color: 'var(--muted-foreground)' }}>
+          <strong style={{ color: '#ffb300' }}>
+            Provisional {seasonLabel(data.season)} ratings.
+          </strong>{' '}
+          Understat cannot be reached, so OVR and the four line ratings for this season are
+          built from stand-in player ratings
+          {data.provisional_source === 'bzzoiro'
+            ? ' (Bzzoiro for expected goals, FBref for the rest)'
+            : ' (FBref, without expected goals)'}.
+          Tested against Understat, team ratings made this way differ by about{' '}
+          {data.provisional_source === 'bzzoiro' ? '0.7' : '1.4'} points on average. Match
+          predictions are not affected: they use last season&rsquo;s ratings.
+        </div>
+      )}
+
       {/* Clicking a league filters the table below it. */}
       <LeagueStrengthPanel onPick={setLeague} />
 

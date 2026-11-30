@@ -427,6 +427,8 @@ export interface PlayerRating {
   rating: number | null;
   rated: boolean;
   unrated_reason: string | null;
+  /** Anything but "understat" is a stand-in used while it cannot be read. */
+  source?: 'understat' | 'bzzoiro' | 'fbref';
 
   /**
    * The two halves behind `rating`, blended 50/50. They disagree often — a
@@ -497,6 +499,12 @@ export interface PlayerPage {
    * as stale data.
    */
   season: string | null;
+  /** The season shown was rated from stand-in sources. */
+  provisional?: boolean;
+  /** Median share of a provisional rating that is EA's own, 0-1. */
+  provisional_ea_weight?: number | null;
+  /** The best stand-in behind it: Bzzoiro has xG, FBref alone does not. */
+  provisional_source?: 'bzzoiro' | 'fbref' | null;
 }
 
 export interface PlayerQuery {
@@ -621,6 +629,9 @@ export interface TeamStrengthPage {
   season: string | null;
   /** `measured` | `pre-season` — which rating ordered the rows. */
   ordered_by: string;
+  /** The season's measured ratings come from stand-in sources. */
+  provisional?: boolean;
+  provisional_source?: 'bzzoiro' | 'fbref' | null;
 }
 
 /** Team ratings built from player ratings, strongest first. */

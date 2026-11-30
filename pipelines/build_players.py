@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from footballml.data import PROCESSED_DIR  # noqa: E402
 from footballml.ingest.understat import UNDERSTAT_LEAGUES, season_labels  # noqa: E402
 from footballml.players import cache  # noqa: E402
+from footballml.players.fallback import keep_published_history  # noqa: E402
 from footballml.players.ingest import fetch_player_seasons  # noqa: E402
 from footballml.players.rating import latest_ratings, rate_players  # noqa: E402
 from footballml.players.team_strength import team_strength  # noqa: E402
@@ -116,6 +117,9 @@ def main() -> None:
     log.info("Fetched %d player-seasons", len(players))
 
     rated = rate_players(players)
+    # With FBref standing in for the season in progress, the finished seasons
+    # stay exactly as they were published: they are a model input.
+    rated = keep_published_history(rated, OUTPUT)
     PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
     _write_csv(rated, OUTPUT)
     log.info("Wrote %s", OUTPUT)

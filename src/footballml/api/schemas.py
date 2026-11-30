@@ -415,6 +415,12 @@ class PlayerRating(BaseModel):
     rated: bool
     unrated_reason: str | None = None
 
+    #: Which performance source the row was built from. Anything but
+    #: ``"understat"`` is a stand-in used while Understat cannot be read:
+    #: ``"bzzoiro"`` has xG and expected assists but no build-up play,
+    #: ``"fbref"`` has none of them. See `footballml.players.fallback`.
+    source: str = "understat"
+
     #: The two halves behind `rating`, so a reader can see which one is doing
     #: the work. They are blended 50/50 (see config/player_rating.yaml), and
     #: they disagree often: a player can hold a high EA overall on reputation
@@ -494,6 +500,15 @@ class PlayerPage(BaseModel):
     #: *previous* one -- so a club here is last season's squad, which reads as
     #: stale unless the page says which season it is showing.
     season: str | None = None
+    #: True when the season shown holds any FBref-built rows, so the page can
+    #: say the ratings are provisional whatever the other filters leave in view.
+    provisional: bool = False
+    #: The median share of a provisional rating that is EA's own, 0-1. Usually
+    #: 0.5; with no chance-creation data it is far higher, which a reader needs
+    #: to know before taking the number as a measure of this season.
+    provisional_ea_weight: float | None = None
+    #: The best stand-in behind the season shown: ``"bzzoiro"`` or ``"fbref"``.
+    provisional_source: str | None = None
 
 
 class TeamStrength(BaseModel):
@@ -558,6 +573,11 @@ class TeamStrengthPage(BaseModel):
     #: The page says which, because a table silently ordered by a projection
     #: reads as a measurement.
     ordered_by: str = "measured"
+    #: True when this season's measured ratings are built from stand-in player
+    #: rows because Understat cannot be read.
+    provisional: bool = False
+    #: The best stand-in behind them: ``"bzzoiro"`` or ``"fbref"``.
+    provisional_source: str | None = None
 
 
 class LeagueStrength(BaseModel):

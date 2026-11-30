@@ -32,6 +32,8 @@ import logging
 import numpy as np
 import pandas as pd
 
+from footballml.ingest.bzzoiro import STATS as BZZOIRO_STATS
+from footballml.ingest.matchhistory import current_season_label
 from footballml.ingest.understat import UNDERSTAT_LEAGUES, season_labels
 from footballml.ingest.understat_cache import (
     LEAGUE_PAYLOADS,
@@ -236,6 +238,7 @@ def fetch_player_seasons(
     with_fifa: bool = True,
     use_cache: bool = True,
     understat_from_cache: bool = False,
+    allow_fallback: bool = True,
 ) -> pd.DataFrame:
     """Fetch per-season player totals and derive per-90 rates.
 
@@ -268,6 +271,10 @@ def fetch_player_seasons(
             successful fetch, so a rebuild on this path must not be presented
             as including matches played since. It does not touch FBref or the
             EA editions, which are read normally.
+        allow_fallback: When Understat cannot be read, take the finished seasons
+            from its stored copy and build the season in progress from FBref,
+            without xG; see :mod:`footballml.players.fallback`. Those rows carry
+            ``source = "fbref"``. Needs ``with_fbref``.
 
     Returns:
         One row per player per team per season, with raw totals, ``*_per90``
@@ -295,7 +302,38 @@ def fetch_player_seasons(
             "Reading Understat from soccerdata's stored payload: the season in "
             "progress is as of its last successful fetch, not as of now."
         )
-    raw = reader.read_player_season_stats(force_cache=understat_from_cache).reset_index()
+    # Which season FBref is standing in for, if any, and which ones Understat
+    # itself supplied.
+    stand_in: str | None = None
+    understat_seasons = seasons
+    try:
+        raw = reader.read_player_season_stats(force_cache=understat_from_cache).reset_index()
+    except Exception as exc:  # noqa: BLE001 - an outage arrives from DNS, TLS and parsing alike
+        in_progress = current_season_label(pd.Timestamp.today())
+        finished = [s for s in seasons if s != in_progress]
+        usable = allow_fallback and with_fbref and not understat_from_cache
+        if not usable or in_progress not in seasons or not finished:
+            raise
+        from footballml.data import PROCESSED_DIR
+        from footballml.players.fallback import current_season_from_fbref, published_names
+
+        logger.warning(
+            "Understat is unavailable (%s: %s). Reading finished seasons from the stored "
+            "copy and rating %s from FBref, without xG.",
+            type(exc).__name__,
+            exc,
+            in_progress,
+        )
+        reader = understat_reader([UNDERSTAT_LEAGUES[c] for c in codes], finished)
+        stored = reader.read_player_season_stats(force_cache=True).reset_index()
+        stored = stored.assign(season=stored["season"].astype(str))
+        spellings = published_names(PROCESSED_DIR / "player_ratings.csv", in_progress)
+        known = pd.concat(
+            [stored[["league", "season", "team", "player"]], spellings], ignore_index=True
+        )
+        stand_in_rows = current_season_from_fbref(codes, in_progress, known)
+        raw = pd.concat([stored, stand_in_rows], ignore_index=True)
+        stand_in, understat_seasons = in_progress, finished
     logger.info("Fetched %d player-seasons", len(raw))
 
     inverse = {v: k for k, v in UNDERSTAT_LEAGUES.items()}
@@ -305,6 +343,9 @@ def fetch_player_seasons(
         season_position=raw["position"].map(position_group),
     )
     df["position_group"] = _career_position(df)
+    # A stand-in row already says what built it; everything else is Understat's.
+    own = df["source"] if "source" in df.columns else pd.Series(np.nan, index=df.index)
+    df["source"] = np.where(df["Season"] == stand_in, own.fillna("fbref"), "understat")
 
     numeric = [
         "minutes",
@@ -350,7 +391,7 @@ def fetch_player_seasons(
         from footballml.players.fbref import fetch_fbref_stats
 
         extra = fetch_fbref_stats(codes, seasons, use_cache=use_cache)
-        df = resolve_club_attribution(df, extra, club_candidates(reader, seasons))
+        df = resolve_club_attribution(df, extra, club_candidates(reader, understat_seasons))
     else:
         logger.info(
             "No FBref read, so a player-season listing several clubs keeps "
@@ -367,6 +408,10 @@ def fetch_player_seasons(
         "position",
         "position_group",
         "season_position",
+        "source",
+        # Present only when a stand-in supplied them.
+        "stand_in_xga",
+        *[c for c in BZZOIRO_STATS.values() if c.startswith("bz_")],
         "nineties",
         *numeric,
         *[f"{m}_per90" for m in PER_90_METRICS],
@@ -426,6 +471,16 @@ def fetch_player_seasons(
     # was quietly absent.
     out = _add_possession_adjusted(out)
     out = add_team_defence(out)
+    if stand_in is not None and "team_xga_per_match" in out.columns:
+        # The history holds xG for this season only up to the outage, so a
+        # club's expected goals against from August to October is not this
+        # season's. The stand-in's own figure replaces it where there is one,
+        # and nothing does otherwise -- each as the fallback was measured.
+        supplied = out["stand_in_xga"] if "stand_in_xga" in out.columns else np.nan
+        out["team_xga_per_match"] = out["team_xga_per_match"].mask(
+            out["Season"] == stand_in, supplied
+        )
+    out = out.drop(columns=["stand_in_xga"], errors="ignore")
 
     return out.sort_values(["Season", "League", "Player"]).reset_index(drop=True)
 

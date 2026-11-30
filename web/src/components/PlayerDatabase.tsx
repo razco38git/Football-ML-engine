@@ -642,6 +642,36 @@ export default function PlayerDatabase() {
           )}
         </p>
 
+        {data?.provisional && (
+          <div role="note" className="mt-3 text-sm leading-relaxed rounded-xl p-4"
+               style={{ background: 'var(--card)', border: '1px solid #ffb300',
+                        color: 'var(--muted-foreground)' }}>
+            {data.provisional_source === 'bzzoiro' ? (
+              <>
+                <strong style={{ color: '#ffb300' }}>Provisional.</strong>{' '}
+                Understat cannot be reached, so expected goals, expected assists
+                and key passes come from Bzzoiro, and goals, minutes, defending
+                and goalkeeping from FBref. Build-up play is not available.
+              </>
+            ) : (
+              <>
+                <strong style={{ color: '#ffb300' }}>Provisional, without xG.</strong>{' '}
+                Understat cannot be reached, so these ratings are built from
+                FBref: goals, assists, minutes, defending and goalkeeping, with
+                no expected goals, expected assists or build-up play.
+              </>
+            )}
+            {data.provisional_ea_weight != null && (
+              <> With less measured, they lean much harder on EA FC&rsquo;s own
+              rating: {Math.round(data.provisional_ea_weight * 100)}% of a typical
+              one, against the usual 50%.</>
+            )}{' '}
+            Tested against Understat, ratings made this way differ from full
+            ones by about {data.provisional_source === 'bzzoiro' ? '1.5' : '3'}{' '}
+            points on average. They are replaced when Understat returns.
+          </div>
+        )}
+
         {/*
           How OVR is made, stated once. The table prints EA, Perf and OVR side
           by side and OVR is plainly not the average of the other two -- 63 and
