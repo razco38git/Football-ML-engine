@@ -491,3 +491,67 @@ def test_the_team_page_carries_the_warning(monkeypatch: pytest.MonkeyPatch) -> N
     page = app.teams(league=None, season="2627", limit=10)
 
     assert (page.provisional, page.provisional_source) == (True, "bzzoiro")
+
+
+# --- the duel score ----------------------------------------------------------------
+
+
+def _duellists(*rows: tuple[str, str, bool, float, float]) -> pd.DataFrame:
+    """Players from ``(season, role, rated, won, lost)`` rows."""
+    return pd.DataFrame(rows, columns=["Season", "role", "rated", "bz_duels_won", "bz_duels_lost"])
+
+
+def test_duels_are_ranked_by_share_won_within_position_and_season() -> None:
+    players = _duellists(
+        ("2627", "FWD", True, 30, 70),
+        ("2627", "FWD", True, 6, 4),
+        ("2627", "FB", True, 10, 90),
+        ("2526", "FWD", True, 1, 99),
+    )
+
+    scores = fb.duel_scores(players)
+
+    assert list(scores) == [50, 99, 99, 99], "share won, not the number won"
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        ("2627", "MID", True, 5, 5),
+        ("2627", "FWD", False, 5, 5),
+        ("2627", "FWD", True, np.nan, np.nan),
+        ("2627", "FWD", True, 0, 0),
+    ],
+    ids=["another position", "unrated", "no Bzzoiro data", "no duels"],
+)
+def test_who_gets_no_duel_score_and_moves_nobody_else(row) -> None:
+    players = _duellists(("2627", "FWD", True, 3, 7), ("2627", "FWD", True, 6, 4), row)
+
+    scores = fb.duel_scores(players)
+
+    assert list(scores.iloc[:2]) == [50, 99]
+    assert np.isnan(scores.iloc[2])
+
+
+def test_a_file_without_duel_counts_has_no_duel_scores() -> None:
+    assert fb.duel_scores(_board("understat", "understat")).isna().all()
+
+
+def test_the_duel_score_reaches_the_page_and_can_be_sorted_on(monkeypatch) -> None:
+    app = importlib.import_module("footballml.api.app")
+    players = _board("bzzoiro", "bzzoiro").assign(sub_duels=[20.0, 80.0])
+    monkeypatch.setattr(app.state, "players", players)
+
+    page = app.players(
+        league=None,
+        position="FWD",
+        season="2627",
+        search=None,
+        min_rating=0,
+        sort="sub_duels",
+        descending=True,
+        limit=10,
+        offset=0,
+    )
+
+    assert [p.sub_duels for p in page.players] == [80, 20]

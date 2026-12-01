@@ -108,7 +108,7 @@ from footballml.models.evaluate import (
     odds_implied_probs,
 )
 from footballml.models.match_model import OUTCOMES, TOP_SCORES, feature_columns
-from footballml.players.fallback import STAND_IN_SOURCES
+from footballml.players.fallback import STAND_IN_SOURCES, duel_scores
 from footballml.players.gems import (
     INCOMPLETE_SEASONS,
     MIN_MINUTES,
@@ -349,6 +349,8 @@ def _load_state(startup: bool = False) -> dict[str, int]:
     if players_path.exists():
         state.players = pd.read_csv(players_path)
         state.players["Season"] = state.players["Season"].astype(str)
+        # Display only, and made here rather than stored: it is not a rating.
+        state.players["sub_duels"] = duel_scores(state.players)
         logger.info("Loaded %d player-seasons", len(state.players))
     else:
         logger.warning("No player ratings; run `python -m pipelines.build_players`")
@@ -1959,6 +1961,8 @@ _PLAYER_SUBS = (
     "reliability",
     "workload",
     "penalties",
+    # Not part of any rating. See `footballml.players.fallback.duel_scores`.
+    "duels",
 )
 _PLAYER_STATS = (
     "goals",

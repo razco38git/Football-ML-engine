@@ -81,6 +81,43 @@ const ATTRIBUTES: Record<string, { key: keyof PlayerRating; label: string; short
 
 const SLOTS = [0, 1, 2, 3];
 
+/** The stand-in behind a provisional season, or `null` for a normal one. */
+type StandIn = 'bzzoiro' | 'fbref' | null;
+
+/**
+ * What takes build-up's place on a stand-in season.
+ *
+ * A measure already inside OVR where the position has one that is not otherwise
+ * shown. Forwards and full backs have none, so they show duels won, which is
+ * **not** part of OVR and carries an asterisk wherever it appears. Centre backs
+ * have four attributes without it.
+ */
+const STAND_IN_ATTRIBUTE: Record<string, { key: keyof PlayerRating; label: string; short: string }> = {
+  FWD: { key: 'sub_duels', label: 'Duels won (not in OVR)', short: 'DUEL*' },
+  FB: { key: 'sub_duels', label: 'Duels won (not in OVR)', short: 'DUEL*' },
+  AMW: { key: 'sub_defending', label: 'Ball-winning', short: 'BWN' },
+  DM: { key: 'sub_volume', label: 'Shot volume', short: 'VOL' },
+  MID: { key: 'sub_volume', label: 'Shot volume', short: 'VOL' },
+};
+
+/**
+ * A position's attributes for the season on screen.
+ *
+ * Build-up comes from Understat's xGChain and xGBuildup and nothing else serves
+ * them, so a stand-in season has none for anybody, and a column of dashes reads
+ * as a broken table. An estimate from passing counts was tested and matched
+ * Understat too poorly to publish. Only Bzzoiro counts duels, so without it
+ * there is nothing to put in the duel column either.
+ */
+function attributesFor(position: string, standIn: StandIn) {
+  const all = ATTRIBUTES[position] ?? [];
+  if (!standIn) return all;
+  const kept = all.filter(a => a.key !== 'sub_involvement');
+  const added = STAND_IN_ATTRIBUTE[position];
+  if (!added || (added.key === 'sub_duels' && standIn !== 'bzzoiro')) return kept;
+  return [...kept, added];
+}
+
 /**
  * Seasons whose source file carried no defensive data at all.
  *
@@ -370,8 +407,12 @@ function RatingHalves({ career, season, team }: {
   );
 }
 
-function PlayerDetailPanel({ player, onClose }: { player: PlayerRating; onClose: () => void }) {
-  const attributes = ATTRIBUTES[player.position] ?? [];
+function PlayerDetailPanel({ player, standIn, onClose }: {
+  player: PlayerRating;
+  standIn: StandIn;
+  onClose: () => void;
+}) {
+  const attributes = attributesFor(player.position, standIn);
   const color = teamColor(player.team);
 
   // The table row has no EA attributes or percentiles — only the per-player
@@ -582,9 +623,24 @@ export default function PlayerDatabase() {
     data?.season && SEASONS_WITHOUT_DEFENSIVE_DATA.has(String(data.season)),
   );
 
+  const standIn: StandIn = data?.provisional ? (data.provisional_source ?? 'fbref') : null;
+
   // Empty while "All positions" is selected, which is what makes the attribute
   // headers unsortable there.
-  const selectedAttributes = position === 'All' ? [] : (ATTRIBUTES[position] ?? []);
+  const selectedAttributes = position === 'All' ? [] : attributesFor(position, standIn);
+  // Without Bzzoiro some positions have only three attributes; mixed positions
+  // keep every slot, because a centre back still fills the last one.
+  const slots = SLOTS.filter(i => position === 'All' || i < selectedAttributes.length);
+
+  // The attributes differ between a normal season and a stand-in one, so an
+  // attribute sort could order the table by a column that is no longer there.
+  const changeSeason = (next: string) => {
+    setSeason(next);
+    if (sort.startsWith('sub_')) {
+      setSort('rating');
+      setDescending(true);
+    }
+  };
 
   // Changing position can strand the sort on an attribute the new position does
   // not have -- forwards have no `sub_defending` -- which would quietly rank
@@ -592,7 +648,7 @@ export default function PlayerDatabase() {
   const changePosition = (next: string) => {
     setPosition(next);
     if (sort.startsWith('sub_')) {
-      const allowed = next === 'All' ? [] : (ATTRIBUTES[next] ?? []);
+      const allowed = next === 'All' ? [] : attributesFor(next, standIn);
       if (!allowed.some(a => a.key === sort)) {
         setSort('rating');
         setDescending(true);
@@ -651,14 +707,16 @@ export default function PlayerDatabase() {
                 <strong style={{ color: '#ffb300' }}>Provisional.</strong>{' '}
                 Understat cannot be reached, so expected goals, expected assists
                 and key passes come from Bzzoiro, and goals, minutes, defending
-                and goalkeeping from FBref. Build-up play is not available.
+                and goalkeeping from FBref. Build-up play can only be measured
+                from Understat, so it is left out until Understat returns.
               </>
             ) : (
               <>
                 <strong style={{ color: '#ffb300' }}>Provisional, without xG.</strong>{' '}
                 Understat cannot be reached, so these ratings are built from
                 FBref: goals, assists, minutes, defending and goalkeeping, with
-                no expected goals, expected assists or build-up play.
+                no expected goals or expected assists. Build-up play can only be
+                measured from Understat, so it is left out until Understat returns.
               </>
             )}
             {data.provisional_ea_weight != null && (
@@ -669,6 +727,16 @@ export default function PlayerDatabase() {
             Tested against Understat, ratings made this way differ from full
             ones by about {data.provisional_source === 'bzzoiro' ? '1.5' : '3'}{' '}
             points on average. They are replaced when Understat returns.
+            {data.provisional_source === 'bzzoiro' && (
+              <>
+                <br /><br />
+                <strong style={{ color: 'var(--foreground)' }}>DUEL*</strong>{' '}
+                is the share of one-on-one contests a forward or full back wins,
+                ranked against others in the same position. It takes the place of
+                build-up in the table and is <strong style={{ color: 'var(--foreground)' }}>
+                not part of OVR</strong>.
+              </>
+            )}
           </div>
         )}
 
@@ -800,7 +868,7 @@ export default function PlayerDatabase() {
         />
         <select
           value={data?.season ?? season}
-          onChange={e => setSeason(e.target.value)}
+          onChange={e => changeSeason(e.target.value)}
           className="px-3 py-2 rounded-lg text-sm"
           style={{ background: 'var(--card)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
         >
@@ -892,7 +960,7 @@ export default function PlayerDatabase() {
                     would rank a defender's tackling against a striker's
                     finishing and present it as a single ranking.
                   */}
-                  {SLOTS.map(i => {
+                  {slots.map(i => {
                     const attribute = selectedAttributes[i];
                     return attribute ? (
                       <SortHeader key={i} col={attribute.key} label={attribute.short} />
@@ -911,7 +979,7 @@ export default function PlayerDatabase() {
               </thead>
               <tbody>
                 {data.players.map((p, i) => {
-                  const attributes = ATTRIBUTES[p.position] ?? [];
+                  const attributes = attributesFor(p.position, standIn);
                   return (
                     <tr
                       key={`${p.player}-${p.team}-${i}`}
@@ -979,19 +1047,20 @@ export default function PlayerDatabase() {
                       <td className="px-2 py-2 text-center text-xs font-data" style={{ color: 'var(--muted-foreground)' }}>
                         {p.minutes.toLocaleString()}
                       </td>
-                      {SLOTS.map(idx => {
+                      {/* A slot with no attribute stays blank: a dash means
+                          "scored on this, but not recorded". */}
+                      {slots.map(idx => {
                         const attribute = attributes[idx];
-                        const value = attribute ? (p[attribute.key] as number | null) : null;
                         return (
                           <td key={idx} className="px-2 py-2 text-center">
-                            <div className="flex flex-col items-center gap-0.5">
-                              <RatingBadge value={value} />
-                              {attribute && (
+                            {attribute && (
+                              <div className="flex flex-col items-center gap-0.5">
+                                <RatingBadge value={p[attribute.key] as number | null} />
                                 <span style={{ fontSize: 9, color: 'var(--muted-foreground)' }}>
                                   {attribute.short}
                                 </span>
-                              )}
-                            </div>
+                              </div>
+                            )}
                           </td>
                         );
                       })}
@@ -1014,7 +1083,9 @@ export default function PlayerDatabase() {
         There is no pace or dribbling score: nothing in the underlying data measures them.
       </div>
 
-      {selected && <PlayerDetailPanel player={selected} onClose={() => setSelected(null)} />}
+      {selected && (
+        <PlayerDetailPanel player={selected} standIn={standIn} onClose={() => setSelected(null)} />
+      )}
     </div>
   );
 }

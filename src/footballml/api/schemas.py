@@ -474,6 +474,9 @@ class PlayerRating(BaseModel):
     sub_reliability: int | None = None
     sub_workload: int | None = None
     sub_penalties: int | None = None
+    #: Share of duels won, ranked like the others but **not part of OVR**. Only
+    #: forwards and full backs on a stand-in season carry it.
+    sub_duels: int | None = None
 
     #: Underlying per-90 output, so a rating can be checked against the numbers.
     goals: int | None = None

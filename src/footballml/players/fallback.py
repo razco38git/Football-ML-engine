@@ -69,6 +69,9 @@ REGULAR_MINUTES = 450
 #: table did not come through, and publishing it would quietly delete squads.
 MIN_PLAYERS_PER_LEAGUE = 250
 
+#: Positions shown a duel score on a stand-in season. See :func:`duel_scores`.
+DUEL_ROLES = ("FWD", "FB")
+
 _POSITIONS = {"GK": "GK", "DF": "D", "MF": "M", "FW": "F"}
 
 #: FBref ``standard`` column -> the name Understat's reader uses.
@@ -391,6 +394,36 @@ def add_chance_data(rows: pd.DataFrame, totals: bzzoiro.SeasonTotals) -> pd.Data
         100 * covered[regular].mean() if regular.any() else 0,
     )
     return out
+
+
+def duel_scores(players: pd.DataFrame) -> pd.Series:
+    """Share of duels won, ranked among rated players of one position and season.
+
+    **For display only.** A stand-in season has no build-up, which leaves
+    forwards and full backs with no fourth attribute to show. This fills that
+    column. It is worked out from the published file, after the ratings, so no
+    rating can depend on it, and the page marks it as outside OVR.
+
+    Chosen on 2026-11-30 over aerials (too few attackers have enough of them),
+    crossing (0.80 with a full back's creation) and recoveries (a count, so
+    partly the team's defending). For the same player in the same position it
+    held from 2024/25 to 2025/26 at 0.50 for forwards and 0.42 for full backs.
+
+    Returns:
+        0-99 on ``players``' index. Empty for other positions, unrated players
+        and anyone Bzzoiro did not cover.
+    """
+    scores = pd.Series(np.nan, index=players.index)
+    needed = {"Season", "role", "rated", "bz_duels_won", "bz_duels_lost"}
+    if not needed <= set(players.columns):
+        return scores
+    won = pd.to_numeric(players["bz_duels_won"], errors="coerce")
+    contested = won + pd.to_numeric(players["bz_duels_lost"], errors="coerce")
+    share = won / contested.where(contested > 0)
+    pool = players["rated"].astype(bool) & players["role"].isin(DUEL_ROLES) & share.notna()
+    ranked = share[pool].groupby([players.loc[pool, "Season"], players.loc[pool, "role"]])
+    scores.loc[pool] = (ranked.rank(pct=True) * 99).round()
+    return scores
 
 
 def with_bzzoiro(rows: pd.DataFrame, season: str, codes: list[str]) -> pd.DataFrame:

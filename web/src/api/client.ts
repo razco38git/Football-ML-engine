@@ -471,6 +471,8 @@ export interface PlayerRating {
   sub_reliability: number | null;
   sub_workload: number | null;
   sub_penalties: number | null;
+  /** Share of duels won. Shown on stand-in seasons only, and not part of OVR. */
+  sub_duels: number | null;
 
   goals: number | null;
   assists: number | null;
