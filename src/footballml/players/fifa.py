@@ -1007,6 +1007,102 @@ def _match_by_token_set(
     return piece
 
 
+#: Other names a row may carry: what FBref called the player before any
+#: renaming, and what Bzzoiro calls the player. Only a stand-in season has them.
+ALIAS_COLUMNS = ("fbref_name", "bzzoiro_name")
+
+
+def _word_key(name: object) -> str | None:
+    """A whole name, ignoring the order of its words."""
+    words = normalise_name(name).split() if isinstance(name, str) else []
+    return " ".join(sorted(words)) or None
+
+
+def _match_by_alias(
+    piece: pd.DataFrame, edition: pd.DataFrame, columns: list[str], season: str
+) -> pd.DataFrame:
+    """Try the other names a stand-in player is known by.
+
+    EA's "Pepelu" is "José Luis García Vayá" in FBref, and a player renamed to
+    "Giménez" is EA's "José María Giménez". Only whole names count here, never a
+    part of one, and two ways in for a player with no entry:
+
+    - **At the player's club**, exactly one entry carries the name.
+    - **Anywhere**, for a name of two words or more that exactly one entry in
+      the edition carries -- EA's club is one moment in a transfer window.
+
+    A player who *has* an entry, at some other club, gives it up only to the
+    first of those. Fulham's 19-year-old Joshua King held the 78 of a namesake
+    at Al Khaleej while EA listed the right one, as "Josh King", at Fulham.
+
+    Never an entry that a differently named player already holds, and never one
+    that two players here would both take.
+    """
+    aliases = [c for c in ALIAS_COLUMNS if c in piece.columns]
+    if not aliases or "fifa_overall" not in piece.columns:
+        return piece
+    named = piece[aliases].notna().any(axis=1)
+    if not named.any():
+        return piece
+
+    index: dict[str, set[int]] = {}
+    for column in ("fifa_name", "fifa_alt_name"):
+        if column in edition.columns:
+            for position, value in enumerate(edition[column]):
+                if key := _word_key(value):
+                    index.setdefault(key, set()).add(position)
+
+    def entry(row: pd.Series) -> tuple:
+        return tuple(str(row.get(c)) for c in ("fifa_name", "fifa_club", "fifa_overall"))
+
+    held: dict[tuple, set[str]] = {}
+    for _, row in piece[piece["fifa_overall"].notna()].iterrows():
+        held.setdefault(entry(row), set()).add(normalise_name(str(row["Player"])))
+
+    clubs = _club_names(piece)
+    found: dict = {}
+    for idx in piece.index[named]:
+        matched = pd.notna(piece.at[idx, "fifa_overall"])
+        keys = {
+            key: len(key.split()) for column in aliases if (key := _word_key(piece.at[idx, column]))
+        }
+        group = piece.at[idx, "position_group"] if "position_group" in piece.columns else None
+
+        def entries(minimum: int, keys: dict = keys, group: object = group) -> list[int]:
+            positions: set[int] = set()
+            for key, words in keys.items():
+                if words >= minimum:
+                    positions |= index.get(key, set())
+            return [
+                p
+                for p in sorted(positions)
+                if not contradicts_position(group, edition.iloc[p].get("role"))
+            ]
+
+        club = clubs.get(str(piece.at[idx, "Team"])) if "Team" in piece.columns else None
+        if matched and (club is None or piece.at[idx, "fifa_club"] == club):
+            continue
+        local = [p for p in entries(1) if club is not None and edition.iloc[p]["fifa_club"] == club]
+        candidates = local if matched else local or entries(2)
+        if len(candidates) != 1:
+            continue
+        hit = edition.iloc[candidates[0]]
+        # The same player may hold it already, from a spell at another club;
+        # that is the published name matching, not one of the other names.
+        if held.get(entry(hit), set()) - {normalise_name(str(piece.at[idx, "Player"]))}:
+            continue
+        found[idx] = candidates[0]
+
+    taken = list(found.values())
+    for idx, position in found.items():
+        if taken.count(position) == 1:
+            for column in columns:
+                piece.at[idx, column] = edition.iloc[position].get(column)
+    if found:
+        logger.info("  %s: %d matched under another name", season, len(found))
+    return piece
+
+
 def _attach_per_season(
     players: pd.DataFrame, fifa: pd.DataFrame, columns: list[str]
 ) -> pd.DataFrame:
@@ -1083,6 +1179,8 @@ def _attach_per_season(
         # tiers get a map worth consulting.
         for _ in range(2):
             piece = _match_loosely(piece, edition, columns)
+        # Last, for what is still empty: the names other sources use.
+        piece = _match_by_alias(piece, edition, columns, season)
         logger.info(
             "  %s: %.0f%% of %d player-seasons matched",
             season,

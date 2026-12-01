@@ -275,6 +275,7 @@ def fbref_rows(*players: tuple[str, str, int, int, int]) -> pd.DataFrame:
     """``(team, name, minutes, goals, non-penalty goals)``."""
     frame = pd.DataFrame(players, columns=["team", "player", "minutes", "goals", "np_goals"])
     frame["league"] = PL
+    frame["assists"] = 0
     for column in ("shots", "key_passes", "xg", "np_xg", "xa", "xg_chain", "xg_buildup"):
         frame[column] = np.nan
     return frame.assign(source=fb.SOURCE_FBREF)

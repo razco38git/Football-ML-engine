@@ -216,7 +216,7 @@ def outage(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(
         fb,
         "current_season_from_fbref",
-        lambda codes, season, stored: fb.season_rows(
+        lambda codes, season, stored, understat=None: fb.season_rows(
             standard(("Arsenal", "Bukayo Saka", "FW", 990)), season
         ),
     )

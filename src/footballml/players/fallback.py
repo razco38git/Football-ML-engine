@@ -34,6 +34,8 @@ from __future__ import annotations
 
 import logging
 import re
+from collections import Counter
+from difflib import SequenceMatcher
 from pathlib import Path
 
 import numpy as np
@@ -68,6 +70,22 @@ REGULAR_MINUTES = 450
 #: A big-five league has used over 400 players by November. Far fewer means the
 #: table did not come through, and publishing it would quietly delete squads.
 MIN_PLAYERS_PER_LEAGUE = 250
+
+#: How far the two sources may differ on one player's season and it still be the
+#: same record: ``(absolute, share)``, whichever is larger. On 2,146 players
+#: known by an identical name, minutes agreed this closely for 98.4%, goals
+#: exactly for 99.6%, assists within one for all, and shots this closely for 99.9%.
+MINUTES_SLACK = (20.0, 0.03)
+SHOTS_SLACK = (2.0, 0.2)
+
+#: Minutes before a record is evidence of who someone is: beside a shared part of
+#: the name, and with no name in common at all. See :func:`link_by_record`.
+MIN_MINUTES_NAME_AND_RECORD = 180
+MIN_MINUTES_RECORD_ALONE = 450
+
+#: How alike two differently spelled first names must be to be one person's,
+#: when they do not simply start the same way. See :func:`settle_names`.
+FIRST_NAME_ALIKE = 0.6
 
 #: Positions shown a duel score on a stand-in season. See :func:`duel_scores`.
 DUEL_ROLES = ("FWD", "FB")
@@ -157,8 +175,12 @@ def season_rows(
     for name in _UNAVAILABLE:
         rows[name] = float("nan")
     rows["player_id"] = float("nan")
+    # Kept through any renaming: FBref's other tables file the player under it.
+    rows["fbref_name"] = rows["player"]
 
     rows = rows[rows["minutes"].fillna(0) > 0].reset_index(drop=True)
+    # Kept beside ours for the same join: "Dep. A Coruña" is not our spelling.
+    rows["fbref_team"] = rows["team"]
     rows["team"] = rows["team"].map({t: understat_club(t) for t in rows["team"].unique()})
     return rows
 
@@ -250,6 +272,72 @@ def adopt_known_names(rows: pd.DataFrame, known: pd.DataFrame) -> pd.DataFrame:
     return renamed
 
 
+def _plausible_rename(old: str, new: str) -> bool:
+    """Whether ``new`` reads as a spelling of ``old``.
+
+    The loose matching passes join an initial and a surname, which is right for
+    "Mathew Ryan" and "Mat Ryan" and wrong for "Hugo Pérez" and "Hernán Pérez".
+    """
+    mine, theirs = normalise_name(old).split(), normalise_name(new).split()
+    if not mine or not theirs:
+        return False
+    if set(mine) <= set(theirs) or set(theirs) <= set(mine):
+        return True
+    first, other = mine[0], theirs[0]
+    return first[:2] == other[:2] or (
+        SequenceMatcher(None, first, other).ratio() >= FIRST_NAME_ALIKE
+    )
+
+
+def settle_names(rows: pd.DataFrame, understat: pd.DataFrame) -> pd.DataFrame:
+    """Check each stand-in row's name against what Understat itself has written.
+
+    ``understat`` holds only Understat's own rows -- finished seasons and the
+    stored copy of the one in progress -- and never the published file, which
+    echoes whatever an earlier stand-in chose, mistakes included. Where Understat
+    used the shown name at this club, it stands. Otherwise:
+
+    - A rename to an unlike first name is undone. A 19-year-old "Hugo Pérez" at
+      Racing had been published as "Hernán Pérez", a name from other clubs.
+    - If Understat did use the name Bzzoiro gives, that spelling is taken:
+      "Isaac Palazón Camacho" is "Isi Palazón", which reconnects the
+      earlier seasons.
+
+    Never at the price of two rows for one player at one club.
+
+    Args:
+        rows: ``league``, ``team``, ``player``, ``fbref_name`` and, where
+            linked, ``bzzoiro_name``.
+        understat: ``league``, ``season``, ``team``, ``player``. A ``team`` may
+            name two clubs, comma separated.
+    """
+    latest = understat.sort_values("season", kind="stable")
+    spelled = {
+        (league, club, normalise_name(player)): player
+        for league, team, player in zip(
+            latest["league"], latest["team"], latest["player"], strict=True
+        )
+        for club in str(team).split(",")
+    }
+    names = []
+    for row in rows.to_dict("records"):
+        name = row["player"]
+        club = (row["league"], row["team"])
+        if (*club, normalise_name(name)) not in spelled:
+            if not _plausible_rename(row["fbref_name"], name):
+                name = row["fbref_name"]
+            other = row.get("bzzoiro_name")
+            if isinstance(other, str):
+                name = spelled.get((*club, normalise_name(other)), name)
+        names.append(name)
+    settled = rows.assign(player=names)
+    clash = settled.duplicated(["league", "team", "player"], keep=False)
+    settled.loc[clash, "player"] = rows.loc[clash, "player"]
+    changed = settled["player"] != rows["player"]
+    logger.info("Names settled against Understat's own: %d changed", int(changed.sum()))
+    return settled
+
+
 def published_names(path: Path, season: str) -> pd.DataFrame:
     """The spellings the last published file used for the season in progress.
 
@@ -309,6 +397,71 @@ def keep_published_history(rated: pd.DataFrame, published: Path) -> pd.DataFrame
     return combined.sort_values(["Season", "League", "Player"]).reset_index(drop=True)
 
 
+def _name_parts(name: str) -> set[str]:
+    return {word for word in normalise_name(name).split() if len(word) >= 3}
+
+
+def link_by_record(rows: pd.DataFrame, lines: pd.DataFrame) -> dict:
+    """Pair players no name could, by what both sources counted.
+
+    FBref's "Mbwana Samatta" is Bzzoiro's "Ally Samatta", and its "José Luis
+    García Vayá" is "Pepelu". Left unlinked a player gets no chance data at all,
+    so on 2026-11-30 all 17 rated players without it were in Bzzoiro after all.
+
+    Both passes ask for the same club and goals, close minutes and shots,
+    assists within one, and a single candidate in each direction. The first also
+    wants part of a name in common. The second takes no name, so it wants equal
+    assists, known shots and more minutes.
+
+    Measured by hiding known players' own lines: searching a whole squad, the
+    first pass then picked someone else 0.12% of the time and the second 4.9%.
+    Searching only the lines no name had claimed, which is all it is given in
+    production, neither did so once.
+
+    Args:
+        rows: Unlinked FBref rows: ``league``, ``team``, ``player``,
+            ``minutes``, ``goals``, ``assists``, ``shots``.
+        lines: Unclaimed Bzzoiro lines: ``league``, ``team``, ``Player``,
+            ``minutes``, ``goals``, ``assists``, ``shots``.
+
+    Returns:
+        ``{row index: line index}``.
+    """
+    links: dict = {}
+    for named in (True, False):
+        floor = MIN_MINUTES_NAME_AND_RECORD if named else MIN_MINUTES_RECORD_ALONE
+        free = lines.drop(index=list(links.values()))
+        pairs: list[tuple] = []
+        for index, row in rows.drop(index=list(links)).iterrows():
+            shots_known = pd.notna(row["shots"])
+            if row["minutes"] < floor or not (named or shots_known):
+                continue
+            fits = (
+                (free["league"] == row["league"])
+                & (free["team"] == row["team"])
+                & (free["goals"] == row["goals"])
+                & ((free["assists"] - row["assists"]).abs() <= (1 if named else 0))
+                & (
+                    (free["minutes"] - row["minutes"]).abs()
+                    <= max(MINUTES_SLACK[0], MINUTES_SLACK[1] * row["minutes"])
+                )
+            )
+            if shots_known:
+                slack = max(SHOTS_SLACK[0], SHOTS_SLACK[1] * row["shots"])
+                fits &= (free["shots"] - row["shots"]).abs() <= slack
+            found = free[fits]
+            if named:
+                parts = _name_parts(row["player"])
+                found = found[[bool(parts & _name_parts(n)) for n in found["Player"]]]
+            pairs.extend((index, line) for line in found.index)
+        wanted = Counter(index for index, _ in pairs)
+        claimed = Counter(line for _, line in pairs)
+        links.update(
+            {index: line for index, line in pairs if wanted[index] == 1 and claimed[line] == 1}
+        )
+    return links
+
+
 def add_chance_data(rows: pd.DataFrame, totals: bzzoiro.SeasonTotals) -> pd.DataFrame:
     """FBref's rows with Bzzoiro's xG, expected assists and key passes on them.
 
@@ -344,10 +497,13 @@ def add_chance_data(rows: pd.DataFrame, totals: bzzoiro.SeasonTotals) -> pd.Data
         .drop_duplicates(["league", "team_id"])[["league", "team_id", "team"]]
     )
     theirs = theirs.merge(clubs, on=["league", "team_id"])
-    once = theirs.sort_values("minutes", ascending=False, kind="stable").drop_duplicates(
-        ["league", "team", "_norm"]
+    once = (
+        theirs.sort_values("minutes", ascending=False, kind="stable")
+        .drop_duplicates(["league", "team", "_norm"])
+        .reset_index(drop=True)
     )
     right = once[["league", "team", "Player", *stats]].rename(columns={c: f"_b_{c}" for c in stats})
+    right["_b_line"] = once.index
     left = (
         rows[["league", "team", "player"]]
         .rename(columns={"player": "Player"})
@@ -359,6 +515,19 @@ def add_chance_data(rows: pd.DataFrame, totals: bzzoiro.SeasonTotals) -> pd.Data
     joined = joined.drop_duplicates("_row").set_index("_row").sort_index()
     joined.index = rows.index
 
+    # Whoever no name reached, against the lines no name claimed.
+    unclaimed = once[~once.index.isin(joined["_b_line"].dropna())]
+    links = link_by_record(rows[joined["_b_line"].isna()], unclaimed)
+    for index, line in links.items():
+        for name in stats:
+            joined.loc[index, f"_b_{name}"] = once.loc[line, name]
+        logger.info(
+            "Linked by record: %s (%s) is Bzzoiro's %s",
+            rows.loc[index, "player"],
+            rows.loc[index, "team"],
+            once.loc[line, "Player"],
+        )
+
     seen = joined["_b_minutes"].astype(float)
     covered = (seen > 0) & (seen >= MIN_COVERAGE * rows["minutes"])
     regular = rows["minutes"] >= REGULAR_MINUTES
@@ -369,6 +538,13 @@ def add_chance_data(rows: pd.DataFrame, totals: bzzoiro.SeasonTotals) -> pd.Data
 
     scale = rows["minutes"] / seen.where(covered)
     out = rows.copy()
+    # What Bzzoiro calls each linked player: another name EA may know them by.
+    lines = joined["_b_line"].copy()
+    for index, line in links.items():
+        lines.loc[index] = line
+    out["bzzoiro_name"] = [
+        once.at[int(line), "Player"] if pd.notna(line) else np.nan for line in lines
+    ]
     for name in ("key_passes", "xg", "xa"):
         out[name] = joined[f"_b_{name}"].astype(float) * scale
     out["shots"] = out["shots"].fillna(joined["_b_shots"].astype(float) * scale)
@@ -451,8 +627,20 @@ def _read(reader, stat_type: str) -> pd.DataFrame:
     return frame
 
 
-def current_season_from_fbref(codes: list[str], season: str, known: pd.DataFrame) -> pd.DataFrame:
+def current_season_from_fbref(
+    codes: list[str],
+    season: str,
+    known: pd.DataFrame,
+    understat: pd.DataFrame | None = None,
+) -> pd.DataFrame:
     """The season in progress, from FBref, in Understat's shape.
+
+    Args:
+        codes: Division codes.
+        season: The season in progress.
+        known: Spellings to adopt; see :func:`adopt_known_names`.
+        understat: Understat's own rows, to check the adopted names against;
+            see :func:`settle_names`.
 
     Raises:
         FallbackUnavailableError: The table could not be read, or came back with
@@ -479,4 +667,5 @@ def current_season_from_fbref(codes: list[str], season: str, known: pd.DataFrame
             f"FBref returned too few players to publish: {short.to_dict()} "
             f"(need {MIN_PLAYERS_PER_LEAGUE} per league)"
         )
-    return with_bzzoiro(adopt_known_names(rows, known), season, codes)
+    built = with_bzzoiro(adopt_known_names(rows, known), season, codes)
+    return built if understat is None else settle_names(built, understat)

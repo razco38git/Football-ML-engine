@@ -231,6 +231,56 @@ def _career_position(df: pd.DataFrame) -> pd.Series:
     return df["player"].map(lookup).fillna(df["season_position"])
 
 
+def _attach_fbref(out: pd.DataFrame, extra: pd.DataFrame) -> pd.DataFrame:
+    """FBref's defensive and goalkeeping columns, joined under FBref's own names.
+
+    Matched within league-season-team, so name collisions cannot pair the wrong
+    players. A stand-in row has been renamed to our spellings while FBref's other
+    tables still file the player under theirs, and both names matter:
+
+    - Renamed "Giménez", José María Giménez lost every defensive figure.
+    - Asked for at "Deportivo La Coruna", which FBref calls "Dep. A Coruña",
+      no club matched, and the league-wide pass handed that row the figures of the
+      same player's 37 minutes at Atlético. Three others had the same fault.
+
+    So the join asks under ``fbref_name`` and ``fbref_team`` where a row carries
+    them, and the published spellings go back afterwards.
+    """
+    from footballml.players.fbref import match_players
+
+    asked = out.assign(_player=out["Player"], _team=out["Team"])
+    for ours, theirs in (("Player", "fbref_name"), ("Team", "fbref_team")):
+        if theirs in out.columns:
+            asked[ours] = out[theirs].fillna(out[ours])
+    joined = match_players(
+        asked, extra, on=["League", "Season", "Team"], fallback_on=["League", "Season"]
+    )
+    return joined.assign(Player=joined["_player"], Team=joined["_team"]).drop(
+        columns=["_player", "_team"]
+    )
+
+
+def _own_spellings(stored: pd.DataFrame, codes: list[str], season: str) -> pd.DataFrame:
+    """Every name Understat itself has written, for the stand-in to be checked against.
+
+    The finished seasons, and what is stored of the one in progress -- read league
+    by league, so that one ruined file costs one league and no more.
+    """
+    columns = ["league", "season", "team", "player"]
+    found = [stored[columns]]
+    for code in codes:
+        try:
+            reader = understat_reader([UNDERSTAT_LEAGUES[code]], [season])
+            current = reader.read_player_season_stats(force_cache=True).reset_index()
+        except Exception as exc:  # noqa: BLE001 - a missing or ruined file, any shape
+            logger.info(
+                "No stored Understat names for %s %s (%s)", code, season, type(exc).__name__
+            )
+            continue
+        found.append(current.assign(season=current["season"].astype(str))[columns])
+    return pd.concat(found, ignore_index=True)
+
+
 def fetch_player_seasons(
     leagues: list[str] | None = None,
     seasons: list[str] | None = None,
@@ -331,7 +381,9 @@ def fetch_player_seasons(
         known = pd.concat(
             [stored[["league", "season", "team", "player"]], spellings], ignore_index=True
         )
-        stand_in_rows = current_season_from_fbref(codes, in_progress, known)
+        stand_in_rows = current_season_from_fbref(
+            codes, in_progress, known, understat=_own_spellings(stored, codes, in_progress)
+        )
         raw = pd.concat([stored, stand_in_rows], ignore_index=True)
         stand_in, understat_seasons = in_progress, finished
     logger.info("Fetched %d player-seasons", len(raw))
@@ -410,6 +462,9 @@ def fetch_player_seasons(
         "season_position",
         "source",
         # Present only when a stand-in supplied them.
+        "fbref_name",
+        "fbref_team",
+        "bzzoiro_name",
         "stand_in_xga",
         *[c for c in BZZOIRO_STATS.values() if c.startswith("bz_")],
         "nineties",
@@ -427,16 +482,8 @@ def fetch_player_seasons(
 
     if extra is not None:
         # FBref supplies the defensive and goalkeeping metrics Understat has
-        # none of. Matched within league-season-team, so name collisions cannot
-        # pair the wrong players.
-        from footballml.players.fbref import match_players
-
-        out = match_players(
-            out,
-            extra,
-            on=["League", "Season", "Team"],
-            fallback_on=["League", "Season"],
-        )
+        # none of.
+        out = _attach_fbref(out, extra)
 
     if with_fifa:
         # Optional: adds EA overalls for the blend and, more importantly, the
@@ -480,7 +527,9 @@ def fetch_player_seasons(
         out["team_xga_per_match"] = out["team_xga_per_match"].mask(
             out["Season"] == stand_in, supplied
         )
-    out = out.drop(columns=["stand_in_xga"], errors="ignore")
+    out = out.drop(
+        columns=["stand_in_xga", "fbref_name", "fbref_team", "bzzoiro_name"], errors="ignore"
+    )
 
     return out.sort_values(["Season", "League", "Player"]).reset_index(drop=True)
 
