@@ -91,17 +91,22 @@ def test_a_whole_season_keeps_its_form_features(teams):
     assert not empty, f"{len(empty)} form feature(s) entirely NaN, e.g. {empty[:5]}"
 
 
-def test_stacking_a_whole_season_on_one_date_is_what_broke_it(teams):
-    """Pin the failure mode itself, so the reason for this module is legible."""
+def test_stacking_a_whole_season_on_one_date_no_longer_loses_form(teams):
+    """The failure mode this module was written around, now fixed at the source.
+
+    `build_upcoming_features` splits a batch into rounds in which each team
+    appears once, so even a whole season stacked on one date keeps its form.
+    `build_frozen_form_features` stays because it does that in two builds, not
+    one per round.
+    """
     history = _history(list(teams))
     fixtures = _all_pairs(teams).assign(Date=history["Date"].max() + pd.Timedelta(days=7))
-    stacked = build_upcoming_features(history, fixtures)
+    stacked = build_upcoming_features(history, fixtures, european=None)
 
-    away_form = [c for c in stacked.columns if c.startswith("away_") and "_last_5" in c]
-    assert any(stacked[c].isna().all() for c in away_form), (
-        "the old failure mode no longer reproduces; if build_upcoming_features "
-        "has been fixed to handle repeated teams, this test should go"
-    )
+    assert len(stacked) == len(fixtures)
+    form = [c for c in stacked.columns if "_last_" in c and "days" not in c]
+    empty = [c for c in form if stacked[c].isna().any()]
+    assert not empty, f"{len(empty)} form feature(s) still NaN, e.g. {empty[:5]}"
 
 
 def test_every_fixture_gets_a_row(teams):
