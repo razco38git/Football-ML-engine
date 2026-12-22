@@ -217,6 +217,8 @@ class InsightLine(BaseModel):
     chain: Correlation
     #: The figure that still tracks EA best once club is taken out.
     best: NamedCorrelation
+    #: The top few, best first: the leaders are usually within noise of each other.
+    leaders: list[NamedCorrelation] = []
     #: The one that tracks it least (most negative) once club is taken out.
     least: NamedCorrelation
     #: The position's highest-rated player by EA.

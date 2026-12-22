@@ -36,10 +36,18 @@ tackles and interceptions, so correlating with it would partly measure OVR again
 itself. Each correlation is taken twice, across the whole position and between
 team-mates (club averages removed), and only the second can name a line's answer.
 
+A figure must also be measured for two-thirds of the position: a percentage needs
+15 attempts, so long-ball accuracy exists for only 42% of forwards (the median plays
+13 long balls a season), and on that self-selected subset it led the forwards at
+0.42 while through balls, measured on all of them, managed 0.23. The top three are
+listed rather than one winner, because resampling clubs swaps the leaders freely
+(the top four centre-back figures, 0.19-0.21, each came first in 22-32% of draws).
+
 2025/26: xG chain lines up with EA at 0.45-0.52 across the league and 0.03-0.24
 between team-mates, so involvement in attacks is mostly the club. What survives is
-passing: progressive pass distance (midfielders 0.37, full-backs 0.42), passes into
-the final third (centre-backs 0.21), shot-creating actions (wingers 0.30).
+passing the ball forward, modestly: progressive pass distance (midfielders 0.37,
+full-backs 0.42), shot-creating actions (wingers 0.30), through balls (forwards
+0.23), passes into the final third (centre-backs 0.21).
 
 ## What it is not
 

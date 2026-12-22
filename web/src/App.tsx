@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import Discover from './components/Discover';
+import ErrorBoundary from './components/ErrorBoundary';
 import MatchPredictor from './components/MatchPredictor';
 import PlayerDatabase from './components/PlayerDatabase';
 import PlayerLab from './components/PlayerLab';
@@ -99,15 +100,17 @@ export default function App() {
 
       {/* Main content */}
       <main className="max-w-7xl mx-auto px-6 py-8">
-        {activeTab === 'predictor' && <MatchPredictor />}
-        {activeTab === 'discover' && <Discover />}
-        {activeTab === 'whatif' && <WhatIf />}
-        {activeTab === 'players' && <PlayerDatabase />}
-        {activeTab === 'lab' && <PlayerLab />}
-        {activeTab === 'similarity' && <PlayerSimilarity />}
-        {activeTab === 'teams' && <TeamStrength />}
-        {activeTab === 'projection' && <SeasonProjection />}
-        {activeTab === 'history' && <PredictionHistory />}
+        <ErrorBoundary key={activeTab} label={tabs.find(t => t.id === activeTab)?.label ?? 'This page'}>
+          {activeTab === 'predictor' && <MatchPredictor />}
+          {activeTab === 'discover' && <Discover />}
+          {activeTab === 'whatif' && <WhatIf />}
+          {activeTab === 'players' && <PlayerDatabase />}
+          {activeTab === 'lab' && <PlayerLab />}
+          {activeTab === 'similarity' && <PlayerSimilarity />}
+          {activeTab === 'teams' && <TeamStrength />}
+          {activeTab === 'projection' && <SeasonProjection />}
+          {activeTab === 'history' && <PredictionHistory />}
+        </ErrorBoundary>
       </main>
 
       {/* Footer */}

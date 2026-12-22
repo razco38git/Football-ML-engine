@@ -211,6 +211,11 @@ export interface EaInsightLine {
   n: number;
   chain: EaCorrelation;
   best: EaCorrelation & { slug: string; label: string };
+  /**
+   * The top few, best first: the leaders are usually within noise of each other.
+   * Optional because an API started before it existed does not send it.
+   */
+  leaders?: (EaCorrelation & { slug: string; label: string })[];
   least: EaCorrelation & { slug: string; label: string };
   top: EaInsightExample;
   flattered: EaInsightExample | null;

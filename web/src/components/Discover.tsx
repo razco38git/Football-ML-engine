@@ -464,6 +464,7 @@ function WhatEaRewardsCard() {
   const line = lines.find(l => l.line === picked) ?? lines.find(l => l.line === 'CB') ?? lines[0];
   const chainAll = lines.map(l => l.chain.all);
   const chainIn = lines.map(l => l.chain.within_club);
+  const bestIn = lines.map(l => l.best.within_club);
   const span = (xs: number[]) => `${r2(Math.min(...xs))}–${r2(Math.max(...xs))}`;
 
   return (
@@ -501,8 +502,13 @@ function WhatEaRewardsCard() {
                     <span style={{ color: '#f59e0b' }}>{r2(l.chain.within_club)}</span>
                   </td>
                   <td className="py-1 pl-4" style={{ color: 'var(--foreground)' }}>
-                    {l.best.label}{' '}
-                    <span className="font-data" style={{ color: '#00e676' }}>{r2(l.best.within_club)}</span>
+                    {(l.leaders?.length ? l.leaders : [l.best]).map((x, i) => (
+                      <span key={x.slug} style={{ opacity: i === 0 ? 1 : 0.7 }}>
+                        {i > 0 && <span style={{ color: 'var(--muted-foreground)' }}> · </span>}
+                        {x.label}{' '}
+                        <span className="font-data" style={{ color: '#00e676' }}>{r2(x.within_club)}</span>
+                      </span>
+                    ))}
                   </td>
                 </tr>
               );
@@ -532,8 +538,11 @@ function WhatEaRewardsCard() {
         Being involved in your team&rsquo;s attacks looks like the answer: it lines up with EA at{' '}
         {span(chainAll)} across the league. But <strong style={{ color: 'var(--foreground)' }}>most of that is the club</strong>
         {' '}&mdash; between team-mates it falls to {span(chainIn)}, because a squad player at a dominant side touches
-        a lot of attacks. What still separates a player from their team-mates is in the right-hand column, and it
-        is mostly about passing: how far forward, and how well. Click a position for its examples. Rank correlations; none of these figures is part of OVR or the
+        a lot of attacks. What still separates a player from their team-mates is in the right-hand column: mostly
+        passing the ball forward, and modestly ({span(bestIn)}). Three figures per position rather than one,
+        because the leaders sit within noise of each other, and only figures measured for most of the position
+        count &mdash; a percentage needs enough attempts, so long-ball accuracy, say, exists for under half of
+        forwards. Click a position for its examples. Rank correlations; none of these figures is part of OVR or the
         predictions.
       </div>
     </Card>
@@ -719,15 +728,19 @@ export default function Discover() {
   // anyway, because the result is there to say which of us was right.
   const { data: recent } = useAsync(() => api.matches('All', 60), []);
 
-  if (loading) return <div className="text-sm" style={{ color: 'var(--muted-foreground)' }}>Loading…</div>;
-  if (error) return <div className="text-sm" style={{ color: '#f44336' }}>{error}</div>;
-  if (!data || data.length === 0) {
-    return (
-      <div className="text-sm" style={{ color: 'var(--muted-foreground)' }}>
-        Nothing scheduled in the next few days. This fills up when the next round does.
-      </div>
-    );
-  }
+  // The fixture cards wait on the fixture board; nothing else on this page does.
+  // The page used to return "Loading…" until the board arrived -- a minute and a
+  // half after an API restart, while football-data was refusing connections --
+  // and hid the insights below for the whole time, and for good whenever no
+  // round was scheduled.
+  const fixtures = data ?? [];
+  const fixtureStatus = loading
+    ? "Loading this week's fixtures…"
+    : error
+      ? error
+      : fixtures.length === 0
+        ? 'Nothing scheduled in the next few days. This fills up when the next round does.'
+        : null;
 
   const disagreements = (recent ?? [])
     .map(p => {
@@ -741,12 +754,12 @@ export default function Discover() {
     .sort((a, b) => Math.abs(b.gap) - Math.abs(a.gap))
     .slice(0, 5);
 
-  const confident = [...data]
+  const confident = [...fixtures]
     .filter(p => verdict(p).decisive)
     .sort((a, b) => confidence(b) - confidence(a))
     .slice(0, 5);
 
-  const upsets = data
+  const upsets = fixtures
     .filter(
       p =>
         p.strength_home_overall != null &&
@@ -778,6 +791,12 @@ export default function Discover() {
           Predictor shows, sorted by the questions worth asking.
         </p>
       </div>
+
+      {fixtureStatus && (
+        <div className="text-sm mb-4" style={{ color: error ? '#f44336' : 'var(--muted-foreground)' }}>
+          {fixtureStatus}
+        </div>
+      )}
 
       <div className="grid gap-4" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(420px, 1fr))' }}>
         {disagreements.length > 0 && (

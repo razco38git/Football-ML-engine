@@ -259,3 +259,24 @@ def test_a_noisy_figure_cannot_be_the_answer() -> None:
 
 def test_no_ea_column_means_no_insight() -> None:
     assert advanced.what_ea_rewards(_clubs().drop(columns="fifa_overall"), {}) is None
+
+
+def test_a_figure_measured_for_few_of_the_position_cannot_be_its_answer() -> None:
+    """Long-ball accuracy topped the forwards on the 42% who play long balls at all."""
+    frame = _clubs()
+    # A perfect signal, but only for a third of the players.
+    frame["long_acc__p"] = frame["interceptions__p"].where(frame.index % 3 == 0) + 1
+    repeat = {"interceptions": 0.8, "clearances": 0.8, "long_acc": 0.8}
+    found = advanced.what_ea_rewards(frame, repeat)
+    assert found is not None
+    slugs = [x["slug"] for x in found["lines"][0]["leaders"]]
+    assert "long_acc" not in slugs
+    assert slugs[0] == "interceptions"
+
+
+def test_a_lower_is_better_figure_is_named_the_right_way_round() -> None:
+    frame = _clubs()
+    frame["fouls__p"] = frame["interceptions__p"]  # better players foul less
+    found = advanced.what_ea_rewards(frame, {"fouls": 0.8, "clearances": 0.8})
+    assert found is not None
+    assert found["lines"][0]["best"]["label"] == "Fewer fouls committed"

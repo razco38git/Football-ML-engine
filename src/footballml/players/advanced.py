@@ -947,6 +947,29 @@ INSIGHT_LINES = (
 INSIGHT_MIN_MINUTES = 900
 #: Team strength's own figures, reported separately rather than as the answer.
 _TEAM_FIGURES = ("xg_chain", "xg_buildup")
+#: Share of a position a figure must be measured for before it can be the answer.
+#:
+#: Percentages need :data:`MIN_ATTEMPTS` behind them, so a figure like long-ball
+#: accuracy exists only for players who do the thing: 42% of forwards in 2025/26
+#: (the median forward plays 13 long balls a season). Its correlation is then
+#: about a self-selected subset, not the position, and it topped the forwards'
+#: list on 52 players while every other figure was measured on all 171.
+MIN_COVERAGE = 2 / 3
+#: How many figures each position lists. More than one because the leaders sit
+#: within noise of each other: resampling clubs, the top four centre-back figures
+#: (0.19-0.21) each came first in 22-32% of draws. Crowning one would claim a
+#: precision the data does not have.
+INSIGHT_TOP = 3
+
+
+def _insight_label(slug: str) -> str:
+    """The figure's name, turned the right way round for a "higher is better" list.
+
+    Percentiles rank lower-is-better figures descending, so a positive correlation
+    on "Fouls committed" means the better players commit *fewer*.
+    """
+    metric = _BY_SLUG[slug]
+    return metric.label if metric.higher_is_better else f"Fewer {metric.label.lower()}"
 
 
 def _within_club(frame: pd.DataFrame, col: str, target: str) -> float:
@@ -985,7 +1008,9 @@ def what_ea_rewards(table: pd.DataFrame, repeat: dict[str, float]) -> dict | Non
     Two correlations per figure: across the whole position, and within club. The
     first is flattered by team strength -- a squad player at a dominant side is
     involved in many attacks -- and the gap between the two is the size of that.
-    Only figures that repeat between seasons (not noisy) can be a line's answer.
+    Only figures that repeat between seasons (not noisy) and are measured for most
+    of the position (:data:`MIN_COVERAGE`) can be a line's answer, and the top
+    :data:`INSIGHT_TOP` are listed because the leaders are within noise.
 
     Returns ``None`` when there is no EA column or no season with enough players.
     """
@@ -1014,16 +1039,26 @@ def what_ea_rewards(table: pd.DataFrame, repeat: dict[str, float]) -> dict | Non
         within = {
             s: _within_club(g, f"{s}__p", "fifa_overall")
             for s in candidates
-            if f"{s}__p" in g.columns and g[f"{s}__p"].notna().sum() >= 40
+            if f"{s}__p" in g.columns
+            and g[f"{s}__p"].notna().sum() >= 40
+            and g[f"{s}__p"].notna().mean() >= MIN_COVERAGE
         }
         within = {s: r for s, r in within.items() if np.isfinite(r)}
         if not within:
             continue
-        best = max(within, key=lambda s: within[s])
-        least = min(within, key=lambda s: within[s])
+        ranked = sorted(within, key=lambda s: within[s], reverse=True)
+        best, least = ranked[0], ranked[-1]
 
         def corr(slug: str, g: pd.DataFrame = g) -> float:
             return round(float(g[f"{slug}__p"].corr(g["fifa_overall"], method="spearman")), 2)
+
+        def named(slug: str, within: dict[str, float] = within) -> dict:
+            return {
+                "slug": slug,
+                "label": _insight_label(slug),
+                "all": corr(slug),
+                "within_club": round(within[slug], 2),
+            }
 
         top = g.sort_values("fifa_overall", ascending=False).iloc[0]
         # A modest player by EA who is nonetheless in on most of the attacks: the
@@ -1041,18 +1076,9 @@ def what_ea_rewards(table: pd.DataFrame, repeat: dict[str, float]) -> dict | Non
                     "all": corr("xg_chain"),
                     "within_club": round(_within_club(g, "xg_chain__p", "fifa_overall"), 2),
                 },
-                "best": {
-                    "slug": best,
-                    "label": _BY_SLUG[best].label,
-                    "all": corr(best),
-                    "within_club": round(within[best], 2),
-                },
-                "least": {
-                    "slug": least,
-                    "label": _BY_SLUG[least].label,
-                    "all": corr(least),
-                    "within_club": round(within[least], 2),
-                },
+                "best": named(best),
+                "leaders": [named(x) for x in ranked[:INSIGHT_TOP]],
+                "least": named(least),
                 "top": _example(top, best),
                 "flattered": None if flattered is None else _example(flattered, best),
             }

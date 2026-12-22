@@ -29,8 +29,12 @@ app_module = importlib.import_module("footballml.api.app")
 
 
 @pytest.fixture
-def stale_cache():
-    """An expired cache, restored afterwards so the suite stays order-independent."""
+def stale_cache(monkeypatch, tmp_path):
+    """An expired cache, restored afterwards so the suite stays order-independent.
+
+    The board a rebuild saves goes to a temporary folder, never the real one.
+    """
+    monkeypatch.setattr(app_module, "PROCESSED_DIR", tmp_path)
     state = app_module.state
     before = (state._upcoming, state._upcoming_at)
     state._upcoming, state._upcoming_at = None, None
@@ -202,3 +206,107 @@ def test_the_warmer_ticks_sooner_than_the_cache_expires():
     """The margin is the whole design: a stale cache is refilled before anyone
     can ask for it, rather than at the moment somebody does."""
     assert app_module.FIXTURE_WARM_INTERVAL < app_module.FIXTURE_CACHE_TTL
+
+
+class _Meta:
+    def __init__(self, version: str) -> None:
+        self.version = version
+
+
+def _board() -> list:
+    from footballml.api.schemas import Prediction
+
+    return [
+        Prediction(
+            league="E0",
+            date="2099-01-01",
+            home_team="Reds",
+            away_team="Blues",
+            expected_goals_home=1.6,
+            expected_goals_away=1.0,
+            prob_home_win=0.5,
+            prob_draw=0.3,
+            prob_away_win=0.2,
+            predicted_outcome="H",
+            modal_score_home=1,
+            modal_score_away=0,
+            prob_over_2_5=0.5,
+            prob_btts=0.5,
+        )
+    ]
+
+
+def test_a_restart_serves_the_board_the_same_model_saved(stale_cache, monkeypatch):
+    monkeypatch.setattr(stale_cache, "metadata", _Meta("m1"))
+    board, built = _board(), datetime.now(UTC) - timedelta(hours=2)
+    app_module._save_board(board, built)
+
+    stale_cache._upcoming, stale_cache._upcoming_at = None, None
+    app_module._load_board()
+
+    assert [p.home_team for p in stale_cache._upcoming] == ["Reds"]
+    # It keeps its own age, so the warmer still replaces a two-hour-old board.
+    assert stale_cache._upcoming_at == built
+    assert stale_cache.upcoming_is_stale
+
+
+def test_a_board_from_another_model_is_not_served(stale_cache, monkeypatch):
+    monkeypatch.setattr(stale_cache, "metadata", _Meta("old"))
+    app_module._save_board(_board(), datetime.now(UTC))
+    monkeypatch.setattr(stale_cache, "metadata", _Meta("new"))
+
+    stale_cache._upcoming = None
+    app_module._load_board()
+
+    assert stale_cache._upcoming is None
+
+
+def test_an_unreadable_board_is_ignored(stale_cache, monkeypatch):
+    monkeypatch.setattr(stale_cache, "metadata", _Meta("m1"))
+    app_module._board_path().write_text("{not json", encoding="utf-8")
+    stale_cache._upcoming = None
+    app_module._load_board()
+    assert stale_cache._upcoming is None
+
+
+def test_odds_that_fail_reuse_the_last_ones_and_try_only_briefly(monkeypatch):
+    """football-data refusing connections used to cost a minute of backoff per pass."""
+    import pandas as pd
+
+    fixtures = pd.DataFrame(
+        {
+            "League": ["E0"],
+            "Date": pd.to_datetime(["2099-01-01"]),
+            "HomeTeam": ["Reds"],
+            "AwayTeam": ["Blues"],
+        }
+    )
+    attempts_seen = []
+
+    def odds_ok(*_a, attempts):
+        attempts_seen.append(attempts)
+        return fixtures.assign(B365H=2.0, B365D=3.4, B365A=4.0)
+
+    def odds_down(*_a, attempts):
+        attempts_seen.append(attempts)
+        raise ConnectionError("reset")
+
+    import footballml.ingest.schedule as schedule
+
+    monkeypatch.setattr(schedule, "upcoming_fixtures", lambda: fixtures)
+    monkeypatch.setattr(app_module, "_upcoming_european", lambda: pd.DataFrame())
+    monkeypatch.setattr(app_module, "_last_odds", None)
+
+    monkeypatch.setattr(app_module, "fetch_fixtures", odds_ok)
+    assert app_module._upcoming_fixture_list()["B365H"].tolist() == [2.0]
+
+    monkeypatch.setattr(app_module, "fetch_fixtures", odds_down)
+    assert app_module._upcoming_fixture_list()["B365H"].tolist() == [2.0]
+    assert attempts_seen == [app_module.FIXTURE_FILE_ATTEMPTS] * 2
+    assert app_module.FIXTURE_FILE_ATTEMPTS <= 2
+
+
+def test_the_suite_never_writes_the_live_board():
+    """conftest redirects the board; this pins that the redirect is in force."""
+    live = app_module.PROCESSED_DIR / app_module.UPCOMING_BOARD
+    assert app_module._board_path() != live

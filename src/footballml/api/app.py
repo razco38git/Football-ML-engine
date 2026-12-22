@@ -74,6 +74,7 @@ from footballml.api.schemas import (
     TeamStrength,
     TeamStrengthPage,
 )
+from footballml.atomic import write_json
 from footballml.cells import as_float, as_int, as_timestamp
 from footballml.data import (
     ODDS_COLUMNS,
@@ -147,6 +148,31 @@ FIXTURE_WARM_INTERVAL = timedelta(minutes=1)
 #: thing a rate-limited source should never see. The second caller waits for the
 #: first and then finds the cache already full.
 _upcoming_lock = threading.Lock()
+
+#: Tries at football-data's fixtures file per warmer pass. Two, not the batch
+#: default of six: the warmer comes back every minute, and six attempts meant up to
+#: a minute of backoff *inside* one pass -- which is the minute the first visitor
+#: after a restart spent looking at "Loading" while the site refused connections.
+FIXTURE_FILE_ATTEMPTS = 2
+
+#: The last odds football-data served, reused while it is unreachable. Odds are
+#: decoration on a card; a few hours old beats absent, and absent beats waiting.
+_last_odds: pd.DataFrame | None = None
+
+#: Where the scored fixture board is kept between runs of this process, so a
+#: restart serves the last board at once instead of making the first visitor wait
+#: for a rebuild. Git-ignored like every other processed file.
+UPCOMING_BOARD = "upcoming_board.json"
+#: Overrides the board's location. The test suite points it at a temporary folder
+#: (tests/conftest.py): a test that builds the board through the real refresh path
+#: once overwrote the live file with a one-fixture test board, and a restart then
+#: refused it and made the first visitor wait for a rebuild.
+UPCOMING_BOARD_PATH: Path | None = None
+
+
+def _board_path() -> Path:
+    return UPCOMING_BOARD_PATH or PROCESSED_DIR / UPCOMING_BOARD
+
 
 #: Outcome probability columns, in H/D/A order.
 PROB_COLUMNS = ["prob_home_win", "prob_draw", "prob_away_win"]
@@ -470,6 +496,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     "the tab is briefly slow" into "the site is down".
     """
     _load_state(startup=True)
+    _load_board()
     stop = threading.Event()
     warmer = threading.Thread(
         target=_warm_upcoming, args=(stop,), name="fixture-warmer", daemon=True
@@ -1420,6 +1447,48 @@ def _refresh_upcoming() -> None:
             return
         state._upcoming = _score_upcoming()
         state._upcoming_at = datetime.now(UTC)
+        _save_board(state._upcoming, state._upcoming_at)
+
+
+def _save_board(board: list[Prediction], built_at: datetime) -> None:
+    """Keep the scored board on disk for the next start. Never fails the caller."""
+    if state.metadata is None:
+        return
+    payload = {
+        "model_version": state.metadata.version,
+        "built_at": built_at.isoformat(),
+        "predictions": [p.model_dump(mode="json") for p in board],
+    }
+    try:
+        write_json(payload, _board_path(), indent=None)
+    except OSError:
+        logger.warning("Could not save the fixture board; the next start rebuilds it")
+
+
+def _load_board() -> None:
+    """Serve the last saved board straight away after a restart.
+
+    Only a board the *loaded* model scored is used -- after a retrain its numbers
+    describe a model that is gone. It keeps its own build time, so if it is older
+    than :data:`FIXTURE_CACHE_TTL` the warmer replaces it on its first pass, and
+    `upcoming` drops any fixture already played whatever the board's age. So the
+    worst a reader sees is the board as it stood a few minutes before the restart.
+    """
+    path = _board_path()
+    if state.metadata is None or not path.exists():
+        return
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        if payload.get("model_version") != state.metadata.version:
+            logger.info("Saved fixture board is for another model; rebuilding instead")
+            return
+        board = [Prediction(**p) for p in payload["predictions"]]
+        built_at = datetime.fromisoformat(payload["built_at"])
+    except (OSError, ValueError, KeyError, TypeError):
+        logger.warning("Saved fixture board is unreadable; rebuilding instead")
+        return
+    state._upcoming, state._upcoming_at = board, built_at
+    logger.info("Serving the saved fixture board from %s until the warmer refreshes it", built_at)
 
 
 def _warm_upcoming(stop: threading.Event) -> None:
@@ -1523,7 +1592,7 @@ def _upcoming_fixture_list() -> pd.DataFrame:
         domestic = upcoming_fixtures()
     except Exception as exc:  # noqa: BLE001 - a scraper outage must not 500
         logger.warning("No schedule available (%s); falling back to the fixture file", exc)
-        domestic = fetch_fixtures()
+        domestic = fetch_fixtures(attempts=FIXTURE_FILE_ATTEMPTS)
     domestic = domestic.assign(competition=store.DOMESTIC) if not domestic.empty else domestic
 
     european = _upcoming_european()
@@ -1537,11 +1606,16 @@ def _upcoming_fixture_list() -> pd.DataFrame:
     # guarded, and football-data resetting the connection took the whole
     # endpoint down with a 500 -- a cosmetic enrichment failing the thing it
     # decorates. A card without a market row is the correct degraded state.
+    global _last_odds
     try:
-        odds = fetch_fixtures()
+        odds = fetch_fixtures(attempts=FIXTURE_FILE_ATTEMPTS)
+        _last_odds = odds
     except Exception as exc:  # noqa: BLE001 - no market row beats no fixtures
-        logger.warning("No odds available (%s); fixtures will have no market row", exc)
-        return fixtures
+        if _last_odds is None:
+            logger.warning("No odds available (%s); fixtures will have no market row", exc)
+            return fixtures
+        logger.warning("No fresh odds (%s); reusing the last ones served", exc)
+        odds = _last_odds
 
     odds_cols = [c for c in ODDS_COLUMNS if c in odds.columns]
     if odds_cols and not odds.empty:

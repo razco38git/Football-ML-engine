@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+import numpy as np
 import pandas as pd
 
 
@@ -33,18 +34,66 @@ class TeamForm:
     venues: list[str] = field(default_factory=list)
 
 
-def build_index(tmh: pd.DataFrame) -> dict[str, pd.DataFrame]:
-    """Pre-split the history by team, sorted by date.
+#: The columns a :class:`TeamForm` shows, as numbers, and the field each fills.
+_NUMBERS = {
+    "xGFor": "xg_for",
+    "xGAgainst": "xg_against",
+    "ShotsFor": "shots",
+    "ShotsOnTargetFor": "shots_on_target",
+    "GoalsFor": "goals_for",
+    "GoalsAgainst": "goals_against",
+}
 
-    Done once at startup. Filtering a 58,000-row frame per team per fixture is
-    the difference between a snappy endpoint and a sluggish one.
+
+@dataclass(frozen=True)
+class TeamHistory:
+    """One team's matches, oldest first, as plain arrays.
+
+    Arrays rather than a DataFrame because a page scores up to 240 of these
+    lookups per request, and pandas' per-call overhead -- slicing, copying,
+    column access on a frame carrying ~200 columns -- was most of what
+    ``/matches`` spent its two seconds on. A slice of an array costs nothing.
     """
-    ordered = tmh.sort_values("Date")
-    return {str(team): group for team, group in ordered.groupby("Team", sort=False)}
+
+    dates: np.ndarray  # datetime64[ns], sorted
+    venues: np.ndarray
+    results: np.ndarray
+    opponents: np.ndarray
+    numbers: dict[str, np.ndarray]  # column -> float array, NaN where missing
+
+
+def build_index(tmh: pd.DataFrame) -> dict[str, TeamHistory]:
+    """Pre-split the history by team, sorted by date, keeping only what form shows.
+
+    Done once at startup. Rows with no date are dropped: they can never fall
+    before a cutoff, and a missing date would break the binary search in
+    :func:`recent_form`.
+    """
+    dated = tmh[tmh["Date"].notna()].sort_values("Date", kind="stable")
+    index: dict[str, TeamHistory] = {}
+    for team, group in dated.groupby("Team", sort=False):
+
+        def text(column: str, group: pd.DataFrame = group) -> np.ndarray:
+            if column not in group.columns:
+                return np.full(len(group), None, dtype=object)
+            return group[column].to_numpy(dtype=object)
+
+        index[str(team)] = TeamHistory(
+            dates=pd.to_datetime(group["Date"]).to_numpy(dtype="datetime64[ns]"),
+            venues=text("Venue"),
+            results=text("Result"),
+            opponents=text("Opponent"),
+            numbers={
+                column: pd.to_numeric(group[column], errors="coerce").to_numpy(dtype=float)
+                for column in _NUMBERS
+                if column in group.columns
+            },
+        )
+    return index
 
 
 def recent_form(
-    index: dict[str, pd.DataFrame],
+    index: dict[str, TeamHistory],
     team: str,
     before: pd.Timestamp,
     n: int = 5,
@@ -63,32 +112,31 @@ def recent_form(
         A :class:`TeamForm`, empty when the team has no prior matches.
     """
     history = index.get(team)
-    if history is None or history.empty:
+    if history is None or len(history.dates) == 0:
         return TeamForm(team=team)
 
-    window = history[history["Date"] < before]
+    # Sorted by date, so everything strictly before the cutoff is a prefix: find
+    # its end by binary search rather than comparing every row.
+    end = int(np.searchsorted(history.dates, pd.Timestamp(before).to_datetime64(), side="left"))
+    rows = np.arange(end)
     if venue:
-        window = window[window["Venue"] == venue]
-    window = window.tail(n)
-    if window.empty:
+        rows = rows[history.venues[:end] == venue]
+    rows = rows[-n:] if n > 0 else rows[:0]
+    if len(rows) == 0:
         return TeamForm(team=team)
 
     def numbers(column: str) -> list[float]:
-        if column not in window.columns:
+        values = history.numbers.get(column)
+        if values is None:
             return []
-        values = pd.to_numeric(window[column], errors="coerce")
+        picked = values[rows]
         # NaN is not valid JSON; the UI treats a missing entry as "unknown".
-        return [round(float(v), 2) for v in values if pd.notna(v)]
+        return [round(float(v), 2) for v in picked[~np.isnan(picked)]]
 
     return TeamForm(
         team=team,
-        results=[str(r) for r in window["Result"] if pd.notna(r)],
-        xg_for=numbers("xGFor"),
-        xg_against=numbers("xGAgainst"),
-        shots=numbers("ShotsFor"),
-        shots_on_target=numbers("ShotsOnTargetFor"),
-        goals_for=numbers("GoalsFor"),
-        goals_against=numbers("GoalsAgainst"),
-        opponents=[str(o) for o in window["Opponent"]],
-        venues=[str(v) for v in window["Venue"]],
+        results=[str(r) for r in history.results[rows] if pd.notna(r)],
+        opponents=[str(o) for o in history.opponents[rows]],
+        venues=[str(v) for v in history.venues[rows]],
+        **{field_name: numbers(column) for column, field_name in _NUMBERS.items()},
     )

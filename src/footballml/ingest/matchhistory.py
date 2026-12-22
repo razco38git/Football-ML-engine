@@ -262,7 +262,9 @@ def fetch_match_history(
     return raw
 
 
-def fetch_fixtures(leagues: list[str] | None = None) -> pd.DataFrame:
+def fetch_fixtures(
+    leagues: list[str] | None = None, *, attempts: int = DOWNLOAD_ATTEMPTS
+) -> pd.DataFrame:
     """Fetch upcoming, unplayed fixtures.
 
     football-data.co.uk publishes a single rolling file of scheduled matches
@@ -272,6 +274,10 @@ def fetch_fixtures(leagues: list[str] | None = None) -> pd.DataFrame:
 
     Never cached: the whole point is that it changes.
 
+    ``attempts`` defaults to the patient budget a batch job wants (about a minute
+    of backoff). The API passes fewer: it has a warmer that retries every minute
+    anyway, and a minute of backoff inside one pass is a minute a page waits.
+
     Returns:
         ``League``, ``Season``, ``Date``, ``HomeTeam``, ``AwayTeam`` and, where
         published, 1X2 odds. Goal columns are absent because these have not
@@ -279,7 +285,7 @@ def fetch_fixtures(leagues: list[str] | None = None) -> pd.DataFrame:
     """
     codes = set(leagues or LEAGUES)
     logger.info("Fetching fixtures from %s", FIXTURES_URL)
-    response = _get(FIXTURES_URL)
+    response = _get(FIXTURES_URL, attempts=attempts)
     response.raise_for_status()
 
     raw = read_csv_bytes(response.content)
