@@ -134,6 +134,18 @@ STEPS: tuple[Step, ...] = (
         "rebuild the pre-season squad rating and the rating insights",
         required=False,
     ),
+    # Display only: nothing here is read by a rating, a feature or the model, so
+    # both are optional and neither can cost the retrain. The download needs
+    # `PITCHAPI_KEY`; without it the fetch says so and the page keeps the last
+    # download's numbers, which stay true of the matches they cover. The build
+    # follows `build_players` because it links to that file's players.
+    Step("fetch_pitchapi", (), "download new match statistics for the profiles", required=False),
+    Step(
+        "build_advanced",
+        (),
+        "rebuild the advanced player profiles",
+        required=False,
+    ),
     Step("train", (), "retrain on the new matches"),
     Step("score_upcoming", (), "settle played predictions, forecast the next round"),
     Step("project_season", (), "simulate the rest of the season for each league"),

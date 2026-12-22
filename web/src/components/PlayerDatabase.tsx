@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { api, LEAGUE_NAMES, seasonLabel, type PlayerRating } from '../api/client';
 import { getRatingBg, getRatingTextColor, teamColor } from '../api/display';
 import { useAsync } from '../api/hooks';
+import AdvancedProfile from './AdvancedProfile';
 
 const POSITIONS: Record<string, string> = {
   GK: 'Goalkeeper',
@@ -536,6 +537,8 @@ function PlayerDetailPanel({ player, standIn, onClose }: {
               <PerformancePercentiles values={detail.stat_percentiles} />
             </>
           )}
+
+          <AdvancedProfile name={player.player} season={player.season} team={player.team} />
 
           {detail && Object.keys(detail.fifa_attributes).length > 0 && (
             <>

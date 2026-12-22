@@ -326,6 +326,14 @@ export const api = {
   /** Every rated season for one player, newest first. */
   playerHistory: (name: string) => fetchPlayerHistory(name),
 
+  /** The advanced profile: every measured figure with its percentile, grouped. */
+  advancedProfile: (name: string, season?: string, team?: string) =>
+    fetchAdvancedProfile(name, season, team),
+  advancedCompare: (players: string[], season?: string) => fetchAdvancedCompare(players, season),
+  advancedSquad: (team: string, season?: string) => fetchAdvancedSquad(team, season),
+  advancedTable: (query: AdvancedTableQuery) => fetchAdvancedTable(query),
+  advancedMetrics: () => get<AdvancedCatalogue>('/advanced/metrics'),
+
   /** Players who most resemble this one. See `SimilarPlayers` for the two axes. */
   similar: (name: string, options: SimilarQuery = {}) => fetchSimilar(name, options),
 
@@ -862,4 +870,157 @@ export interface SeasonProjection {
 /** Projected final table, from simulating every remaining fixture. */
 export function fetchProjection(league: string): Promise<SeasonProjection> {
   return get<SeasonProjection>(`/projections?league=${encodeURIComponent(league)}`);
+}
+
+
+// --- Advanced player metrics ---------------------------------------------------
+//
+// Descriptive only: none of this feeds a rating (OVR) or the match model. See
+// `src/footballml/players/advanced.py` for what is measured and why.
+
+export interface AdvancedMetricValue {
+  slug: string;
+  label: string;
+  /** Per 90 for counts, a percentage for rates. */
+  value: number | null;
+  /** 0-99, within the player's role and season; already points the right way for "lower is better" metrics. */
+  percentile: number | null;
+  /** Barely repeats from one season to the next, so a percentile on it is shown marked. */
+  noisy: boolean;
+  higher_is_better: boolean;
+  definition: string;
+}
+
+export interface AdvancedGroup {
+  name: string;
+  score: number | null;
+  metrics: AdvancedMetricValue[];
+}
+
+export interface AdvancedProfile {
+  player: string;
+  team: string;
+  league: string;
+  season: string;
+  role: string;
+  minutes: number;
+  measured_minutes: number;
+  rating: number | null;
+  groups: AdvancedGroup[];
+  strongest: AdvancedMetricValue[];
+  weakest: AdvancedMetricValue[];
+  seasons: string[];
+  compared_with: string;
+}
+
+export interface AdvancedCompareEntry {
+  player: string;
+  team: string;
+  role: string;
+  minutes: number;
+  groups: Record<string, number | null>;
+  metrics: Record<string, number | null>;
+  values: Record<string, number | null>;
+}
+
+export interface AdvancedComparison {
+  season: string;
+  groups: string[];
+  players: AdvancedCompareEntry[];
+  mixed_roles: boolean;
+}
+
+export interface AdvancedSquadRow {
+  player: string;
+  role: string;
+  minutes: number;
+  rating: number | null;
+  groups: Record<string, number | null>;
+}
+
+export interface AdvancedSquad {
+  team: string;
+  season: string;
+  groups: string[];
+  players: AdvancedSquadRow[];
+}
+
+export interface AdvancedTableRow {
+  player: string;
+  team: string;
+  league: string;
+  role: string;
+  minutes: number;
+  values: Record<string, number | null>;
+  percentiles: Record<string, number | null>;
+}
+
+export interface AdvancedTable {
+  season: string;
+  metrics: string[];
+  total: number;
+  rows: AdvancedTableRow[];
+}
+
+export interface AdvancedMetricInfo {
+  slug: string;
+  label: string;
+  group: string;
+  definition: string;
+  higher_is_better: boolean;
+  goalkeeper: boolean;
+  repeatability: number | null;
+  noisy: boolean;
+  scout_lab: string;
+  match: string;
+}
+
+export interface AdvancedCatalogue {
+  built_at: string;
+  seasons: string[];
+  groups: string[];
+  noisy_below: number;
+  metrics: AdvancedMetricInfo[];
+}
+
+export interface AdvancedTableQuery {
+  metrics: string[];
+  season?: string;
+  league?: string;
+  role?: string;
+  min_minutes?: number;
+  min_percentile?: number;
+  sort?: string;
+  descending?: boolean;
+  limit?: number;
+}
+
+export function fetchAdvancedProfile(name: string, season?: string, team?: string): Promise<AdvancedProfile> {
+  const params = new URLSearchParams();
+  if (season) params.set('season', season);
+  if (team) params.set('team', team);
+  return get<AdvancedProfile>(`/advanced/player/${encodeURIComponent(name)}?${params}`);
+}
+
+export function fetchAdvancedCompare(players: string[], season?: string): Promise<AdvancedComparison> {
+  const params = new URLSearchParams();
+  players.forEach(p => params.append('player', p));
+  if (season) params.set('season', season);
+  return get<AdvancedComparison>(`/advanced/compare?${params}`);
+}
+
+export function fetchAdvancedSquad(team: string, season?: string): Promise<AdvancedSquad> {
+  const params = new URLSearchParams();
+  if (season) params.set('season', season);
+  return get<AdvancedSquad>(`/advanced/squad/${encodeURIComponent(team)}?${params}`);
+}
+
+export function fetchAdvancedTable(q: AdvancedTableQuery): Promise<AdvancedTable> {
+  const params = new URLSearchParams();
+  q.metrics.forEach(m => params.append('metric', m));
+  for (const key of ['season', 'league', 'role', 'min_minutes', 'min_percentile', 'sort', 'descending', 'limit'] as const) {
+    const value = q[key];
+    if (value !== undefined && value !== '') params.set(key, String(value));
+  }
+  return get<AdvancedTable>(`/advanced/table?${params}`);
 }

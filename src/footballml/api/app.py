@@ -34,6 +34,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from footballml import registry, store
 from footballml.achievement import club_histories, expected_points
+from footballml.api import advanced_routes
 from footballml.api.schemas import (
     Accuracy,
     Achievement,
@@ -446,8 +447,11 @@ def _load_state(startup: bool = False) -> dict[str, int]:
     state._gems = None
     state._achievement = None
 
+    advanced = advanced_routes.load(PROCESSED_DIR)
+
     logger.info("Loaded %d matches, %d teams", len(state.features), len(state.form_index))
     return {
+        "advanced_player_seasons": advanced,
         "matches": len(state.features),
         "teams": len(state.form_index),
         "players": len(state.players),
@@ -486,6 +490,8 @@ app = FastAPI(
     version="0.1.0",
     lifespan=lifespan,
 )
+
+app.include_router(advanced_routes.router)
 
 # The frontend is served from a different origin in development and from a CDN
 # in production, so browser requests are cross-origin either way.

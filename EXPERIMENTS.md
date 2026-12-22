@@ -2901,3 +2901,44 @@ the question has a recorded answer instead of being re-opened.
   question.
 - The 186 team-seasons behind the filled-population correlations are the subset
   with a comparable finished season; the full fill is 261 team-seasons.
+
+# Filling the Understat gap with Dribble's match xG (2026-12-22)
+
+**Question.** Understat has been unreachable since 2 Nov 2026, so the last 2026/27
+team-match xG in the history is 31 Oct. Dribble (dribble360.com, licensed Opta
+data) publishes a free weekly Kaggle sample of match-level xG for the current
+season. Does filling the gap with it help the match model?
+
+**Agreement with Understat** (429 matches both cover, 15 Aug to 31 Oct): team-match
+correlation 0.934, mean absolute difference 0.28, Dribble about 7% lower
+(scale 1.076); team-level season means 0.975 for and 0.952 against; all 724
+Dribble matches name the same score as our history. Calibration was fitted on
+those pre-outage matches only.
+
+**Test (pass mark written first).** Last walk-forward fold, 2026/27, predictions
+from a model trained on earlier seasons; per-match RPS filled minus unfilled,
+paired, 4,000-draw bootstrap, 90% interval. Fill only where xG was missing (590
+team-match rows, 31 Oct to 19 Dec).
+
+| | n | unfilled | filled | difference | 90% interval |
+|---|---|---|---|---|---|
+| all 2026/27 | 742 | 0.2014 | 0.2014 | -0.0000 | [-0.0004, +0.0004] |
+| since 1 Nov | 310 | 0.2032 | 0.2030 | -0.0001 | [-0.0011, +0.0008] |
+
+**Verdict: safe, not shown to help.** The interval sits across zero and inside the
+0.0005 floor. Rolling xG uses `min_periods=1`, so a gap averages over fewer matches
+rather than going missing, which is why it costs so little. Not wired into the
+pipeline: it adds a manual weekly download (Kaggle needs a login) and a licence
+that reserves "models in production" for paid plans, for no measurable gain. Only
+total xG exists, so npxG, PPDA and deep completions would stay empty regardless.
+
+# Advanced player metrics (2026-12-22)
+
+Per-90 values and role percentiles for 59 figures (value of every action, chance
+creation, progression, duels, discipline, goalkeeping, physical) from PitchAPI's
+two free seasons, in `player_advanced.csv`. **Descriptive only; OVR and the match
+model never read it.** Blended into the performance rating they moved a squad
+check by +0.011 (90% [-0.004, +0.024]), no demonstrated effect, and two seasons
+cannot be validated by walk-forward RPS. Figures that do not repeat between
+seasons (correlation under 0.40) are marked `~`, not hidden. See
+`docs/ADVANCED-METRICS.md` for coverage against Scout Lab's 82 figures.

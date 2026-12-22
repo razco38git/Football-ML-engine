@@ -238,12 +238,23 @@ def test_only_steps_whose_failure_cannot_mislead_are_optional() -> None:
     optional = {s.name for s in weekly.STEPS if not s.required}
     assert optional == {
         "backtest",
+        "build_advanced",
         "build_players",
         "build_squad_strength",
         "fetch_european",
+        "fetch_pitchapi",
         "validate_european",
         "fit_league_adjustment",
     }
+
+
+def test_the_profiles_are_built_from_a_fresh_download_and_the_current_players() -> None:
+    """The profiles link PitchAPI's players to `player_ratings.csv`, so they must
+    follow both the download and the rebuild of that file -- and, being display
+    only, must come before the retrain only because nothing depends on them."""
+    order = [s.name for s in weekly.STEPS]
+    assert order.index("build_players") < order.index("build_advanced")
+    assert order.index("fetch_pitchapi") < order.index("build_advanced")
 
 
 def test_the_backtest_runs_after_the_publication_path_and_before_european() -> None:
