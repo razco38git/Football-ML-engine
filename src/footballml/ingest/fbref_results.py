@@ -660,6 +660,19 @@ def top_up(tmh: pd.DataFrame, extra: pd.DataFrame) -> pd.DataFrame:
 
     fresh = extra.merge(have[KEY].drop_duplicates(), on=KEY, how="left", indicator=True)
     fresh = fresh[fresh["_merge"] == "left_only"].drop(columns="_merge")
+
+    # A postponed match is the case the date key cannot see. football-data keeps
+    # the original date (10 Oct) on the row it adds once the match is played,
+    # while FBref carries the day it was actually played (9 Dec), so the same
+    # match arrives under two dates and was added a second time. Each pairing is
+    # played once per venue in a season in these leagues -- the Understat join
+    # relies on exactly that and refuses a frame where it is not so -- so a
+    # pairing the primary source already holds is never added again.
+    pairing = ["League", "Season", "Team", "Opponent", "Venue"]
+    if not fresh.empty and set(pairing) <= set(fresh.columns) & set(have.columns):
+        held = have[pairing].drop_duplicates().assign(_held=True)
+        fresh = fresh.merge(held, on=pairing, how="left")
+        fresh = fresh[fresh["_held"].isna()].drop(columns="_held")
     if fresh.empty:
         logger.info("FBref has no team-match rows the primary source is missing")
         return tmh

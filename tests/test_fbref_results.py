@@ -64,9 +64,26 @@ def _incoming(dates: list[str], team: str = "Arsenal") -> pd.DataFrame:
 
 def test_only_missing_matches_are_added() -> None:
     have = _existing(["2026-09-20"])
-    out = fb.top_up(have, _incoming(["2026-09-20", "2026-10-11"]))
+    new = pd.concat(
+        [_incoming(["2026-09-20"]), _incoming(["2026-10-11"]).assign(Opponent="Fulham")],
+        ignore_index=True,
+    )
+    out = fb.top_up(have, new)
     assert len(out) == 2
     assert sorted(str(d.date()) for d in out["Date"]) == ["2026-09-20", "2026-10-11"]
+
+
+def test_a_postponed_match_under_two_dates_is_not_added_twice() -> None:
+    """football-data keeps the original date, FBref the day it was played.
+
+    That put Vallecano v Athletic in the history twice and stopped the build:
+    the Understat join needs one row per pairing and venue in a season.
+    """
+    have = _existing(["2026-10-10"])  # football-data: the original date
+    out = fb.top_up(have, _incoming(["2026-12-09"]))  # FBref: the day it was played
+    assert len(out) == 1
+    assert str(out.iloc[0]["Date"].date()) == "2026-10-10"
+    assert out.iloc[0]["source"] == fb.FOOTBALL_DATA
 
 
 def test_the_primary_source_wins_a_contested_row() -> None:
@@ -101,7 +118,7 @@ def test_nothing_to_add_is_not_an_error() -> None:
 
 def test_every_row_is_labelled_with_its_source() -> None:
     """A silent mix would be the thing to avoid: these rows carry no fouls."""
-    out = fb.top_up(_existing(["2026-09-20"]), _incoming(["2026-10-11"]))
+    out = fb.top_up(_existing(["2026-09-20"]), _incoming(["2026-10-11"]).assign(Opponent="Fulham"))
     by_source = out.set_index(out["Date"].dt.date)["source"].to_dict()
     assert by_source[pd.Timestamp("2026-09-20").date()] == fb.FOOTBALL_DATA
     assert by_source[pd.Timestamp("2026-10-11").date()] == fb.FBREF
