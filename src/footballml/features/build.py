@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
+from typing import cast
 
 import numpy as np
 import pandas as pd
@@ -594,6 +595,10 @@ def build_upcoming_features(
     recent form while contributing nothing themselves -- which is precisely the
     leak-safe behaviour the tests already guarantee.
 
+    A batch in which a team plays more than once -- a board spanning a
+    midweek round, or Christmas -- is built one round at a time, so each
+    fixture's form comes from real matches only; see the comment in the body.
+
     Args:
         tmh: Long team-match history of played matches.
         fixtures: ``League``, ``Season``, ``Date``, ``HomeTeam``, ``AwayTeam``.
@@ -630,27 +635,123 @@ def build_upcoming_features(
     if fixtures.empty:
         return pd.DataFrame()
 
-    # A team may appear at most once per batch, and this is not a style rule.
-    # Rolling form looks back over a team's previous rows; when a team has
-    # several placeholders they sit next to each other in the frame, so each
-    # one's window fills with the *other placeholders* -- every statistic NaN --
-    # instead of real matches. The frame still comes back the right shape, which
-    # is what made this expensive: the season projection scored 330 fixtures on
-    # one date and lost 31 of 232 features to silent NaN, halving how far apart
-    # it placed teams. Callers that legitimately need a whole season at once
-    # want `build_frozen_form_features`.
-    appearances = pd.concat([fixtures["HomeTeam"], fixtures["AwayTeam"]]).value_counts()
-    repeated = appearances[appearances > 1]
-    if not repeated.empty:
-        logger.warning(
-            "%d team(s) appear more than once in this fixture batch (worst: %s x%d). "
-            "Their rolling form will be computed over the other placeholder rows "
-            "and come back NaN. Use build_frozen_form_features for a whole season.",
-            len(repeated),
-            repeated.index[0],
-            int(repeated.iloc[0]),
-        )
+    # A team may appear at most once per feature build, and this is not a style
+    # rule. Rolling form looks back over a team's previous rows; when a team has
+    # several placeholders they sit next to each other in the frame, so a later
+    # one's window spends slots on the *earlier placeholders* -- every statistic
+    # NaN -- instead of real matches. With `min_periods=1` that mostly does not
+    # show as NaN: a third fixture's five-match form quietly averages three real
+    # matches, and only the thinnest windows (venue-split xG) go fully empty.
+    # The frame comes back the right shape either way, which is what made this
+    # expensive twice: the season projection lost 31 of 232 features to silent
+    # NaN, and on 2026-12-22 the API's Christmas board served ~170 shrunken form
+    # features on every second and third fixture.
+    #
+    # So a batch is split into rounds in which each team appears once, and each
+    # round is built separately against the real history: every fixture's form
+    # is the team's latest *real* form, which is all a forecaster knows today.
+    # Rest is the exception. It is a fact of the calendar, not of results, so
+    # it is computed from the whole schedule -- a side playing on the 26th and
+    # the 29th has three days' rest on the 29th, not the fortnight its last
+    # real match would imply.
+    rounds = _fixture_rounds(fixtures)
+    n_rounds = int(rounds.max()) + 1
+    if n_rounds == 1:
+        return _build_round(tmh, fixtures, **kwargs)
 
+    logger.info(
+        "Scoring %d fixtures in %d rounds so no team's form rolls over its own unplayed fixtures",
+        len(fixtures),
+        n_rounds,
+    )
+    built = pd.concat(
+        [_build_round(tmh, fixtures[rounds == r], **kwargs) for r in range(n_rounds)],
+        ignore_index=True,
+    )
+    if built.empty:
+        return built
+    # The same defaults `build_match_features` applies when these are not passed.
+    congestion_days = cast(int, kwargs.get("congestion_days", 14))
+    windows = cast(Sequence[int], kwargs.get("windows", DEFAULT_WINDOWS))
+    built = _add_diffs(_schedule_rest(built, tmh, fixtures, congestion_days), windows)
+    return built.sort_values(["Date", "League", "HomeTeam"]).reset_index(drop=True)
+
+
+def _fixture_rounds(fixtures: pd.DataFrame) -> pd.Series:
+    """Assign each fixture the earliest round in which neither side has a fixture.
+
+    Greedy in date order. A team's fixtures always land in different rounds,
+    but not necessarily in date order: a later fixture can fill a gap in an
+    earlier round. That is harmless, because every round is built against the
+    real history alone, so which round a fixture lands in never changes its form.
+    """
+    order = fixtures.assign(Date=pd.to_datetime(fixtures["Date"])).sort_values(
+        "Date", kind="stable"
+    )
+    taken: list[set[str]] = []
+    assigned: dict[object, int] = {}
+    for idx, home, away in zip(order.index, order["HomeTeam"], order["AwayTeam"], strict=True):
+        r = next(
+            (i for i, teams in enumerate(taken) if home not in teams and away not in teams), None
+        )
+        if r is None:
+            r = len(taken)
+            taken.append(set())
+        taken[r].update((home, away))
+        assigned[idx] = r
+    return pd.Series(assigned, dtype="int64").reindex(fixtures.index)
+
+
+def _schedule_rest(
+    built: pd.DataFrame, tmh: pd.DataFrame, fixtures: pd.DataFrame, congestion_days: int
+) -> pd.DataFrame:
+    """Overwrite the rest columns with values computed over the whole schedule.
+
+    Each round was built without the other rounds' fixtures, so its rest
+    columns count back to the last real match. This recomputes them with every
+    scheduled fixture in place, using the same :func:`add_rest_features` as a
+    normal build. Only the rows that can reach a fixture are kept: each team's
+    last real match (for the days since it) and anything inside the congestion
+    window before the earliest fixture.
+    """
+    rest_cols = ["days_since_last_match", f"matches_last_{congestion_days}_days"]
+    if not any(f"home_{c}" in built.columns for c in rest_cols):
+        return built
+
+    teams = set(fixtures["HomeTeam"]) | set(fixtures["AwayTeam"])
+    history = tmh.loc[tmh["Team"].isin(teams), ["Team", "Date"]].assign(
+        Date=lambda d: pd.to_datetime(d["Date"])
+    )
+    cutoff = pd.to_datetime(fixtures["Date"]).min() - pd.Timedelta(days=congestion_days)
+    latest = history.groupby("Team")["Date"].transform("max")
+    history = history[(history["Date"] >= cutoff) | (history["Date"] == latest)]
+
+    key = ["League", "Date", "HomeTeam", "AwayTeam"]
+    sides = [
+        fixtures[key].assign(Date=pd.to_datetime(fixtures["Date"]), Team=fixtures[col], _side=side)
+        for side, col in (("home", "HomeTeam"), ("away", "AwayTeam"))
+    ]
+    scheduled = pd.concat(sides, ignore_index=True)
+    # The same ordering `prepare_team_match` gives a normal build.
+    long = pd.concat([history, scheduled], ignore_index=True).sort_values(
+        ["Date", "Team"], kind="stable"
+    )
+    rested = add_rest_features(long.reset_index(drop=True))
+    rested = rested[rested["_side"].notna()]
+
+    out = built.copy()
+    for side in ("home", "away"):
+        part = rested[rested["_side"] == side][[*key, *rest_cols]]
+        part = part.rename(columns={c: f"{side}_{c}" for c in rest_cols})
+        targets = [f"{side}_{c}" for c in rest_cols if f"{side}_{c}" in out.columns]
+        merged = out[key].merge(part, on=key, how="left", validate="1:1")
+        for col in targets:
+            out[col] = merged[col].to_numpy(dtype="float64")
+    return out
+
+
+def _build_round(tmh: pd.DataFrame, fixtures: pd.DataFrame, **kwargs: object) -> pd.DataFrame:
+    """Build features for fixtures in which no team appears twice."""
     placeholder = pd.concat(
         [
             _fixture_side(fixtures, "HomeTeam", "AwayTeam", "Home"),
@@ -687,10 +788,9 @@ def build_frozen_form_features(
     A season projection scores every unplayed fixture as of today and holds form
     there until May, so a team's feature vector is *the same* in all of its
     remaining matches. That makes the obvious approach -- hand the whole fixture
-    list to :func:`build_upcoming_features` -- both wrong and wasteful: wrong
-    because a team's many placeholder rows then roll their form over each other
-    and come back NaN, wasteful because the identical vector is recomputed once
-    per fixture.
+    list to :func:`build_upcoming_features` -- wasteful: it splits the list into
+    one round per matchday so no team's form rolls over its own placeholders,
+    then rebuilds the identical vector in each of ~40 full feature builds.
 
     So each team's form is built once, in two synthetic rounds where everyone
     appears exactly once, venues swapped between them. Each fixture is then
