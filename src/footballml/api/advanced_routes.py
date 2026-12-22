@@ -19,12 +19,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Any
 
-import numpy as np
 import pandas as pd
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
-from footballml.players.advanced import GROUPS, MIN_MINUTES
+from footballml.players.advanced import GROUPS, MIN_MINUTES, group_score
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/advanced", tags=["advanced"])
@@ -86,6 +85,8 @@ class MetricInfo(BaseModel):
     goalkeeper: bool
     repeatability: float | None = None
     noisy: bool = False
+    #: Share of the group score this figure carries, before normalising.
+    weight: float = 1.0
     scout_lab: str = ""
     match: str = ""
 
@@ -110,7 +111,8 @@ class MetricValue(BaseModel):
 
 class Group(BaseModel):
     name: str
-    #: Mean percentile of the group's measured metrics; ``None`` when none were.
+    #: Mean percentile of the group's measured metrics, each weighted by how well it
+    #: repeats from season to season; ``None`` when none were measured.
     score: int | None
     metrics: list[MetricValue]
 
@@ -186,6 +188,49 @@ class Table(BaseModel):
 # --- helpers -----------------------------------------------------------------
 
 
+class Correlation(BaseModel):
+    #: Rank correlation with EA's overall across the whole position.
+    all: float
+    #: The same after taking out each club's average: team strength removed.
+    within_club: float
+
+
+class NamedCorrelation(Correlation):
+    slug: str
+    label: str
+
+
+class InsightExample(BaseModel):
+    player: str
+    team: str
+    ea: int
+    #: Percentile on xG chain, the involvement figure team strength inflates.
+    chain_percentile: int | None
+    #: Percentile on the line's ``best`` figure.
+    best_percentile: int | None
+
+
+class InsightLine(BaseModel):
+    line: str
+    label: str
+    n: int
+    chain: Correlation
+    #: The figure that still tracks EA best once club is taken out.
+    best: NamedCorrelation
+    #: The one that tracks it least (most negative) once club is taken out.
+    least: NamedCorrelation
+    #: The position's highest-rated player by EA.
+    top: InsightExample
+    #: A below-median player by EA with the highest xG chain: team strength at work.
+    flattered: InsightExample | None
+
+
+class WhatEaRewards(BaseModel):
+    season: str
+    min_minutes: int
+    lines: list[InsightLine]
+
+
 def _require() -> pd.DataFrame:
     if store.table.empty:
         raise HTTPException(
@@ -247,12 +292,11 @@ def _group_scores(row: pd.Series, role: str) -> dict[str, int | None]:
         slugs = [m["slug"] for m in _applicable(role) if m["group"] == g]
         if not slugs:
             continue
-        ps = [
-            float(p)
-            for p in (row.get(f"{s}__p") for s in slugs)
-            if p is not None and not pd.isna(p)
-        ]
-        out[g] = int(round(float(np.mean(ps)))) if ps else None
+        score = group_score(
+            {s: row.get(f"{s}__p") for s in slugs},
+            {s: float(store.by_slug[s].get("weight", 1.0)) for s in slugs},
+        )
+        out[g] = None if score is None else int(round(score))
     return out
 
 
@@ -270,6 +314,22 @@ def metrics() -> Catalogue:
         noisy_below=store.meta["noisy_below"],
         metrics=[MetricInfo(**m) for m in store.meta["metrics"]],
     )
+
+
+@router.get("/insights", response_model=WhatEaRewards)
+def insights() -> WhatEaRewards:
+    """What the players EA rates highest have in common, inside each position.
+
+    Built with the table (:func:`footballml.players.advanced.what_ea_rewards`), so
+    it is the same numbers every request and cannot drift from the profiles.
+    """
+    _require()
+    found = store.meta.get("what_ea_rewards")
+    if not found:
+        raise HTTPException(
+            404, "No insight in this build. Run `python -m pipelines.build_advanced`."
+        )
+    return WhatEaRewards(**found)
 
 
 @router.get("/player/{name}", response_model=Profile)

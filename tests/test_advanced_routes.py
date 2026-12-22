@@ -120,3 +120,37 @@ def test_the_catalogue_carries_repeatability_and_the_scout_lab_match(client: Tes
     body = client.get("/advanced/metrics").json()
     vaep = next(m for m in body["metrics"] if m["slug"] == "vaep")
     assert vaep["noisy"] is True and vaep["scout_lab"] == "Total VAEP"
+
+
+def test_an_old_build_without_the_insight_is_a_404(client: TestClient) -> None:
+    assert client.get("/advanced/insights").status_code == 404
+
+
+def test_the_insight_is_served_as_built(client: TestClient) -> None:
+    example = {
+        "player": "Ana",
+        "team": "Reds",
+        "ea": 80,
+        "chain_percentile": 90,
+        "best_percentile": 70,
+    }
+    routes.store.meta["what_ea_rewards"] = {
+        "season": "2526",
+        "min_minutes": 900,
+        "lines": [
+            {
+                "line": "CB",
+                "label": "Centre-backs",
+                "n": 300,
+                "chain": {"all": 0.45, "within_club": 0.03},
+                "best": {"slug": "tackles", "label": "Tackles", "all": 0.3, "within_club": 0.2},
+                "least": {"slug": "blocks", "label": "Blocks", "all": -0.1, "within_club": -0.2},
+                "top": example,
+                "flattered": None,
+            }
+        ],
+    }
+    body = client.get("/advanced/insights").json()
+    assert body["lines"][0]["chain"]["within_club"] == 0.03
+    assert body["lines"][0]["top"]["player"] == "Ana"
+    assert body["lines"][0]["flattered"] is None

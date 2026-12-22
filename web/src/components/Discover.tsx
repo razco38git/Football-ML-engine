@@ -5,7 +5,9 @@ import {
   seasonLabel,
   type AchievementPoint,
   type ClubAchievement,
+  type EaInsightLine,
   type Prediction,
+  type PredictionFamily,
 } from '../api/client';
 import { confidence, formatDate, pct, teamColor, verdict } from '../api/display';
 import { useAsync } from '../api/hooks';
@@ -413,6 +415,181 @@ function HiddenGemsCard() {
   );
 }
 
+/** A correlation as text: two decimals, a true minus sign. */
+function r2(x: number): string {
+  return `${x < 0 ? '−' : ''}${Math.abs(x).toFixed(2)}`;
+}
+
+function ordinal(n: number | null): string {
+  if (n === null) return '—';
+  const s = n % 100 >= 11 && n % 100 <= 13 ? 'th' : (['th', 'st', 'nd', 'rd'][n % 10] ?? 'th');
+  return `${n}${s}`;
+}
+
+/** One player in the examples: who, EA's number, and the two percentiles that tell the story. */
+function ExampleRow({
+  heading,
+  ex,
+  bestLabel,
+  accent,
+}: {
+  heading: string;
+  ex: EaInsightLine['top'];
+  bestLabel: string;
+  accent: string;
+}) {
+  return (
+    <div className="rounded-lg px-3 py-2" style={{ background: 'var(--secondary)', border: '1px solid var(--border)' }}>
+      <div style={{ color: 'var(--muted-foreground)', fontSize: 10 }}>{heading}</div>
+      <div className="text-sm" style={{ color: 'var(--foreground)' }}>
+        <strong>{ex.player}</strong>{' '}
+        <span style={{ color: 'var(--muted-foreground)' }}>
+          · {ex.team} · EA <span className="font-data" style={{ color: accent }}>{ex.ea}</span>
+        </span>
+      </div>
+      <div className="flex flex-wrap gap-x-4 gap-y-1 mt-1">
+        <Figure label="xG chain" value={ordinal(ex.chain_percentile)} />
+        <Figure label={bestLabel} value={ordinal(ex.best_percentile)} color={accent} />
+      </div>
+    </div>
+  );
+}
+
+function WhatEaRewardsCard() {
+  const { data } = useAsync(() => api.advancedInsights(), []);
+  const [picked, setPicked] = useState<string | null>(null);
+  if (!data || data.lines.length === 0) return null;
+
+  const lines = data.lines;
+  const line = lines.find(l => l.line === picked) ?? lines.find(l => l.line === 'CB') ?? lines[0];
+  const chainAll = lines.map(l => l.chain.all);
+  const chainIn = lines.map(l => l.chain.within_club);
+  const span = (xs: number[]) => `${r2(Math.min(...xs))}–${r2(Math.max(...xs))}`;
+
+  return (
+    <Card
+      title="What do the best players have in common?"
+      blurb={`EA's overall rating set against the figures we measure, inside each position, ${seasonLabel(data.season)}, players with ${data.min_minutes}+ minutes. Against EA rather than our own OVR, because OVR is partly built from some of these figures, and a number lining up with itself is not a finding. Each figure is measured twice: across the whole league, and between team-mates, where playing for a strong side cannot explain it.`}
+    >
+      <div className="overflow-x-auto">
+        <table className="w-full text-xs">
+          <thead>
+            <tr style={{ color: 'var(--muted-foreground)', fontSize: 10 }}>
+              <th className="text-left font-normal pb-1">Position</th>
+              <th className="text-right font-normal pb-1" title="xG chain: the xG of every attack the player touched">
+                In on attacks: league → team-mates
+              </th>
+              <th className="text-left font-normal pb-1 pl-4">Still tracks EA between team-mates</th>
+            </tr>
+          </thead>
+          <tbody>
+            {lines.map(l => {
+              const active = l.line === line.line;
+              return (
+                <tr
+                  key={l.line}
+                  onClick={() => setPicked(l.line)}
+                  className="cursor-pointer"
+                  style={{ background: active ? 'var(--secondary)' : 'transparent' }}
+                  title="Show examples for this position"
+                >
+                  <td className="py-1 pl-1" style={{ color: active ? 'var(--foreground)' : 'var(--muted-foreground)', fontWeight: active ? 700 : 400 }}>
+                    {l.label}
+                  </td>
+                  <td className="py-1 text-right font-data" style={{ color: 'var(--foreground)' }}>
+                    {r2(l.chain.all)} <span style={{ color: 'var(--muted-foreground)' }}>→</span>{' '}
+                    <span style={{ color: '#f59e0b' }}>{r2(l.chain.within_club)}</span>
+                  </td>
+                  <td className="py-1 pl-4" style={{ color: 'var(--foreground)' }}>
+                    {l.best.label}{' '}
+                    <span className="font-data" style={{ color: '#00e676' }}>{r2(l.best.within_club)}</span>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      <div className="grid gap-2" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))' }}>
+        <ExampleRow
+          heading={`${line.label}: EA's highest-rated`}
+          ex={line.top}
+          bestLabel={line.best.label}
+          accent="#00e676"
+        />
+        {line.flattered && (
+          <ExampleRow
+            heading="Below-average by EA, yet in on almost every attack"
+            ex={line.flattered}
+            bestLabel={line.best.label}
+            accent="#f59e0b"
+          />
+        )}
+      </div>
+
+      <div className="text-xs leading-relaxed" style={{ color: 'var(--muted-foreground)' }}>
+        Being involved in your team&rsquo;s attacks looks like the answer: it lines up with EA at{' '}
+        {span(chainAll)} across the league. But <strong style={{ color: 'var(--foreground)' }}>most of that is the club</strong>
+        {' '}&mdash; between team-mates it falls to {span(chainIn)}, because a squad player at a dominant side touches
+        a lot of attacks. What still separates a player from their team-mates is in the right-hand column, and it
+        is mostly about passing: how far forward, and how well. Click a position for its examples. Rank correlations; none of these figures is part of OVR or the
+        predictions.
+      </div>
+    </Card>
+  );
+}
+
+function PredictionDriversCard({ families }: { families: PredictionFamily[] }) {
+  const ranked = [...families].sort((a, b) => b.share - a.share);
+  const top = Math.max(...ranked.map(f => f.share));
+  const alone = ranked.map(f => f.alone);
+  const missed = ranked.filter(f => f.removed_low > 0).map(f => f.label.split(',')[0].toLowerCase());
+  return (
+    <Card
+      title="What decides a prediction?"
+      blurb={`The match model reads four kinds of input. Each bar is that input's fair share of everything the model gains over a forecast that knows only the base rates, averaged over every order the four could be added in. Walk-forward over ${ranked[0].matches.toLocaleString()} matches.`}
+    >
+      <div className="flex flex-col gap-2">
+        {ranked.map(f => (
+          <div key={f.family} className="flex items-center gap-3">
+            <span className="text-xs w-44 flex-shrink-0" style={{ color: 'var(--muted-foreground)' }}>
+              {f.label}
+            </span>
+            <div className="flex-1 h-2 rounded-full" style={{ background: 'var(--secondary)' }}>
+              <div
+                className="h-full rounded-full"
+                style={{
+                  width: `${(f.share / top) * 100}%`,
+                  background: f.family === 'squad' ? '#a78bfa' : 'linear-gradient(90deg, #00e676, #3b82f6)',
+                }}
+              />
+            </div>
+            <span className="font-data text-xs w-10 text-right flex-shrink-0" style={{ color: 'var(--foreground)' }}>
+              {Math.round(f.share * 100)}%
+            </span>
+            <span
+              className="font-data flex-shrink-0 w-24 text-right"
+              style={{ color: 'var(--muted-foreground)', fontSize: 10 }}
+              title="The gain this input reaches on its own, as a share of the full model's"
+            >
+              alone {Math.round(f.alone * 100)}%
+            </span>
+          </div>
+        ))}
+      </div>
+      <div className="text-xs leading-relaxed" style={{ color: 'var(--muted-foreground)' }}>
+        Roughly even &mdash; and the more telling number is on the right: each input on its own gets{' '}
+        {Math.round(Math.min(...alone) * 100)}&ndash;{Math.round(Math.max(...alone) * 100)}% of the way to the
+        full model. <strong style={{ color: 'var(--foreground)' }}>They mostly tell the model the same thing</strong>
+        {' '}&mdash; a side in form tends to have a high Elo, good xG and a strong squad. So taking one away costs
+        little: only {missed.join(' and ')} are measurably missed. The squad rating, the only place player OVR
+        reaches a prediction, is the smallest share and not measurably missed when removed.
+      </div>
+    </Card>
+  );
+}
+
 function InsightsZone() {
   const { data } = useAsync(() => api.ratingInsights(), []);
   if (!data) return null;
@@ -464,8 +641,8 @@ function InsightsZone() {
               </strong>{' '}
               [{player.squad_rps_low.toFixed(5)}, {player.squad_rps_high.toFixed(5)}] over{' '}
               {player.squad_rps_matches.toLocaleString()} matches, an interval that includes zero.
-              So: on these numbers, no. Form, home advantage and Elo decide a prediction, and one
-              player reaches none of them.
+              So: on these numbers, no. Form, Elo and expected goals decide a prediction, on top of
+              home advantage, and one player reaches none of them.
             </div>
           </Card>
         )}
@@ -521,6 +698,10 @@ function InsightsZone() {
             </div>
           </Card>
         )}
+
+        {data.families.length > 0 && <PredictionDriversCard families={data.families} />}
+
+        <WhatEaRewardsCard />
 
         <HiddenGemsCard />
 
@@ -647,7 +828,7 @@ export default function Discover() {
         {upsets.length > 0 && (
           <Card
             title="Outsiders we are backing"
-            blurb="The coming round, where we favour the side with the weaker squad on paper — because recent form, home advantage and Elo outvoted the squad rating. Squad rating is one input of several, and only about 5% of what drives a prediction."
+            blurb="The coming round, where we favour the side with the weaker squad on paper — because recent form, home advantage and Elo outvoted the squad rating. Squad rating is one of four inputs, the smallest share of what drives a prediction, and the model does not measurably miss it when it is removed."
           >
             {upsets.map(({ p, deficit, ours, underdog, favourite }) => (
               <FixtureRow key={`${p.date}-${p.home_team}-${p.away_team}`} p={p}>

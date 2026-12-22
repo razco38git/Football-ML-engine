@@ -191,6 +191,29 @@ class OnePlayerInsight(BaseModel):
     squad_rps_matches: int
 
 
+class PredictionFamily(BaseModel):
+    """One of the four kinds of input the match model reads, and what it is worth.
+
+    Recorded results of a full walk-forward run (EXPERIMENTS.md, "Shapley
+    attribution over feature families" and the ladder's leave-one-family-out), not
+    recomputed per request.
+    """
+
+    family: str
+    label: str
+    #: Fair share of the model's total gain over a base-rate forecast, averaged
+    #: over every order the four could be added in. The four sum to 1.
+    share: float
+    #: The gain this family reaches on its own, as a share of the full model's.
+    alone: float
+    #: RPS change when this family alone is removed from the full model, with its
+    #: 95% interval. Positive means the model is worse without it.
+    removed_delta: float
+    removed_low: float
+    removed_high: float
+    matches: int
+
+
 class RatingInsights(BaseModel):
     """Answers to two questions about the ratings, measured rather than argued."""
 
@@ -198,6 +221,8 @@ class RatingInsights(BaseModel):
     #: The whole squad, for comparison with any single line of it.
     overall: LineValidity | None = None
     one_player: OnePlayerInsight | None = None
+    #: What decides a prediction: the model's four input families.
+    families: list[PredictionFamily] = []
 
 
 class HiddenGem(BaseModel):

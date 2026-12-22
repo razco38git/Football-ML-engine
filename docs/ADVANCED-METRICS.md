@@ -8,13 +8,38 @@ lines up with the 82 figures Scout Lab (scoutlab.streamlit.app) tracks.
 `data/processed/player_advanced.csv`, one row per linked rated player and season,
 built by `pipelines.build_advanced` from the PitchAPI download in
 `data/raw/pitchapi/` (refreshed by `pipelines.fetch_pitchapi`, both optional steps in
-the weekly run). 59 figures, each as a per-90 value (or a percentage) and a 0-99
+the weekly run). 61 figures, each as a per-90 value (or a percentage) and a 0-99
 percentile within the player's role and season. `advanced_metrics.json` holds the
 catalogue: definition, group, how well the figure repeats from one season to the
 next, and a `noisy` flag below 0.40.
 
 Coverage: 2025/26 and 2026/27 only. PitchAPI's free plan refuses older seasons
 (HTTP 403), and a paid plan was ruled out. 2026/27 is half played.
+
+## Group scores
+
+A group's score (Finishing 93, Defending and duels 46, ...) is the mean of its
+figures' percentiles **weighted by each figure's season-to-season correlation**,
+floored at zero. A figure that is mostly the season, not the player, moves the score
+little: defensive VAEP (0.12) now carries about a sixth of the weight of
+progressive carries (0.77). Figures that could not be measured for repeatability
+(physical data, one season only) take the median weight. The weights are in
+`advanced_metrics.json` beside each figure.
+
+## What EA's best players share (Discover page)
+
+`what_ea_rewards` in `players/advanced.py`, written into `advanced_metrics.json` by
+the build. Inside each position, in the season with the most players on 900+
+minutes, every figure that repeats between seasons is rank-correlated with **EA's
+overall, not OVR**: OVR's performance half is built from xG chain, xG build-up,
+tackles and interceptions, so correlating with it would partly measure OVR against
+itself. Each correlation is taken twice, across the whole position and between
+team-mates (club averages removed), and only the second can name a line's answer.
+
+2025/26: xG chain lines up with EA at 0.45-0.52 across the league and 0.03-0.24
+between team-mates, so involvement in attacks is mostly the club. What survives is
+passing: progressive pass distance (midfielders 0.37, full-backs 0.42), passes into
+the final third (centre-backs 0.21), shot-creating actions (wingers 0.30).
 
 ## What it is not
 
@@ -56,7 +81,7 @@ team progression, shot-ending carries.
 
 ## Figures Scout Lab does not show, which we added
 
-Discipline (fouls committed and won), goalkeeping (save %, goals prevented, high
+Discipline and errors (fouls committed, errors leading to a goal, penalties conceded), fouls won, goalkeeping (save %, goals prevented, high
 claims, sweeper actions, pass accuracy), carries and carry volume, line-breaking
 passes, corners taken, chances created, goal-creating actions.
 

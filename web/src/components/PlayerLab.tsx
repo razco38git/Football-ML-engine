@@ -381,7 +381,7 @@ function Squad({ catalogue }: { catalogue: AdvancedCatalogue }) {
         </div>
       )}
       <div className="text-xs" style={{ color: 'var(--muted-foreground)', opacity: 0.8 }}>
-        Each cell is the average percentile of that group&rsquo;s figures against the player&rsquo;s own role in the top five
+        Each cell is the average percentile of that group&rsquo;s figures, weighted by how well each repeats from one season to the next (so ~ figures count for little), against the player&rsquo;s own role in the top five
         leagues. Goalkeepers are scored on goalkeeping only, so their outfield columns are empty.
       </div>
     </div>

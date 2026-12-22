@@ -2934,7 +2934,7 @@ total xG exists, so npxG, PPDA and deep completions would stay empty regardless.
 
 # Advanced player metrics (2026-12-22)
 
-Per-90 values and role percentiles for 59 figures (value of every action, chance
+Per-90 values and role percentiles for 61 figures (value of every action, chance
 creation, progression, duels, discipline, goalkeeping, physical) from PitchAPI's
 two free seasons, in `player_advanced.csv`. **Descriptive only; OVR and the match
 model never read it.** Blended into the performance rating they moved a squad

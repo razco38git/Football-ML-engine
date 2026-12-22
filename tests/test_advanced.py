@@ -172,3 +172,90 @@ def test_building_never_changes_the_ratings_it_reads() -> None:
     table, _ = advanced.build(ratings, {})
     assert table.empty
     pd.testing.assert_frame_equal(ratings, before)
+
+
+def test_a_figure_that_repeats_carries_more_of_the_group_score() -> None:
+    weights = advanced.score_weights({"tackles": 0.8, "blocks": 0.1, "clearances": -0.2})
+    assert weights["tackles"] == pytest.approx(0.8)
+    assert weights["clearances"] == 0.0  # worse than chance: no information
+    # Unmeasured figures take the median of the measured ones, not 0 and not 1.
+    assert weights["interceptions"] == pytest.approx(0.1)
+    score = advanced.group_score({"tackles": 90.0, "blocks": 10.0}, weights)
+    assert score == pytest.approx((90 * 0.8 + 10 * 0.1) / 0.9)
+
+
+def test_a_group_score_skips_unmeasured_figures_and_needs_some_weight() -> None:
+    w = {"a": 0.5, "b": 0.5, "c": 0.0}
+    assert advanced.group_score({"a": 80.0, "b": None, "c": 10.0}, w) == pytest.approx(80.0)
+    assert advanced.group_score({"c": 10.0}, w) is None
+    assert advanced.group_score({"a": float("nan")}, w) is None
+
+
+def test_every_discipline_figure_points_the_same_way() -> None:
+    """Fouls won once sat here beside fouls committed, so the group averaged a thing
+    to avoid with a thing to seek and rewarded a player for being kicked."""
+    group = [m for m in advanced.METRICS if m.group == "Discipline and errors"]
+    assert group, "the group exists"
+    assert all(not m.higher_is_better for m in group)
+    assert next(m for m in advanced.METRICS if m.slug == "fouled").group != "Discipline and errors"
+
+
+def test_a_figure_the_source_left_flat_gets_no_percentile() -> None:
+    """PitchAPI once sent "errors leading to a shot" as zero for every player, which
+    ranked them all equal and dragged every discipline score to the middle."""
+    frame = _linked(10)
+    frame["pa_fouls"] = 0.0
+    out = advanced.build_season_values(frame)
+    assert out["fouls"].eq(0).all()  # the value is still shown
+    assert out["fouls__p"].isna().all()  # but no rank is invented from it
+    assert out["tackles__p"].notna().all()
+
+
+def _clubs(n_clubs: int = 8, per_club: int = 8) -> pd.DataFrame:
+    """Centre-backs at clubs of different strength.
+
+    xG chain rises with the club, EA with the club *and* the player, and
+    interceptions with the player only -- so inside a club, only interceptions
+    should still track EA.
+    """
+    rng = np.random.default_rng(0)
+    rows = []
+    for c in range(n_clubs):
+        for p in range(per_club):
+            skill = rng.normal()
+            row = {
+                "Season": "2526",
+                "Player": f"C{c}P{p}",
+                "Team": f"Club{c}",
+                "role": "CB",
+                "minutes": 2000,
+                "fifa_overall": 70 + 3 * c + 3 * skill,
+                "xg_chain__p": 10 * c + rng.normal(),
+                "interceptions__p": 50 + 20 * skill,
+                "clearances__p": rng.normal(),
+            }
+            rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def test_what_ea_rewards_separates_the_player_from_the_club() -> None:
+    repeat = {"interceptions": 0.8, "clearances": 0.8}
+    found = advanced.what_ea_rewards(_clubs(), repeat)
+    assert found is not None and found["season"] == "2526"
+    (cb,) = found["lines"]
+    # Involvement looks strong across the league and is nothing within a club.
+    assert cb["chain"]["all"] > 0.5
+    assert abs(cb["chain"]["within_club"]) < 0.3
+    assert cb["best"]["slug"] == "interceptions"
+    assert cb["best"]["within_club"] > 0.8
+    assert cb["top"]["ea"] == round(_clubs()["fifa_overall"].max() - 0.5)
+
+
+def test_a_noisy_figure_cannot_be_the_answer() -> None:
+    found = advanced.what_ea_rewards(_clubs(), {"interceptions": 0.1, "clearances": 0.8})
+    assert found is not None
+    assert found["lines"][0]["best"]["slug"] == "clearances"
+
+
+def test_no_ea_column_means_no_insight() -> None:
+    assert advanced.what_ea_rewards(_clubs().drop(columns="fifa_overall"), {}) is None

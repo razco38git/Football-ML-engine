@@ -62,6 +62,7 @@ from footballml.api.schemas import (
     PlayerPage,
     PlayerRating,
     Prediction,
+    PredictionFamily,
     PredictRequest,
     ProjectedTeam,
     RatingInsights,
@@ -1014,6 +1015,27 @@ SQUAD_ABLATION = {
     "matches": 20013,
 }
 
+#: The four input families of the match model, as the recorded walk-forward runs
+#: measured them over 20,013 matches (EXPERIMENTS.md: "Shapley attribution over
+#: feature families" for ``share``, its singleton coalitions for ``alone``, and the
+#: ablation ladder's leave-one-family-out for ``removed``). Fixed numbers, not
+#: recomputed per request: each is a full walk-forward run. The squad row's removal
+#: figures are :data:`SQUAD_ABLATION`, kept as one source.
+PREDICTION_FAMILIES = (
+    ("form", "Recent form", 0.2842, 0.9615, 0.00064, 0.00018, 0.00109),
+    ("elo", "Elo, long-run club strength", 0.2654, 0.9337, 0.00052, 0.00018, 0.00086),
+    ("xg", "Expected goals", 0.2528, 0.9215, -0.00010, -0.00045, 0.00023),
+    (
+        "squad",
+        "Squad rating, built from player OVR",
+        0.1976,
+        0.7553,
+        SQUAD_ABLATION["delta"],
+        SQUAD_ABLATION["low"],
+        SQUAD_ABLATION["high"],
+    ),
+)
+
 #: Display names for the lines, so the UI does not have to know them.
 _LINE_LABELS = {
     "goalkeeper": "Goalkeeper",
@@ -1146,6 +1168,19 @@ def rating_insights() -> RatingInsights:
             lines=[line for line in lines if line.line != "overall"],
             overall=next((line for line in lines if line.line == "overall"), None),
             one_player=_one_player(),
+            families=[
+                PredictionFamily(
+                    family=f,
+                    label=label,
+                    share=share,
+                    alone=alone,
+                    removed_delta=delta,
+                    removed_low=low,
+                    removed_high=high,
+                    matches=int(SQUAD_ABLATION["matches"]),
+                )
+                for f, label, share, alone, delta, low, high in PREDICTION_FAMILIES
+            ],
         )
     return state._rating_insights
 

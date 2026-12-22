@@ -23,6 +23,11 @@ it (:func:`_adjust`), the way the better public profiles do.
 to the next says more about luck than about the player. Each metric is measured
 for it (season-to-season correlation inside the role) and flagged ``noisy`` when it
 falls under :data:`NOISY_BELOW`; the profile shows it, marked, rather than hiding it.
+
+**Group scores** are averages of the group's percentiles *weighted by that
+repeatability* (:func:`score_weights`), so a figure that is mostly luck moves the
+score little and one that is mostly the player moves it a lot. An equal-weight mean
+let defensive VAEP (0.12) count as much as progressive carries (0.77).
 """
 
 from __future__ import annotations
@@ -56,7 +61,7 @@ GROUPS = (
     "Progression",
     "Passing and dribbling",
     "Defending and duels",
-    "Discipline",
+    "Discipline and errors",
     "Physical",
     "Goalkeeping",
 )
@@ -470,6 +475,16 @@ METRICS: tuple[Metric, ...] = (
         "Runs with the ball, per 90 minutes.",
     ),
     _m(
+        "fouled",
+        "Fouls won",
+        "Passing and dribbling",
+        "fouled",
+        "minutes",
+        "per90",
+        "Fouls drawn from opponents per 90 minutes: usually a dribbler, or a player "
+        "who shields the ball well.",
+    ),
+    _m(
         "dispossessed",
         "Times dispossessed",
         "Passing and dribbling",
@@ -584,25 +599,44 @@ METRICS: tuple[Metric, ...] = (
         "Beaten by a dribble, scaled to a side with half the ball. Lower is better.",
         up=False,
     ),
-    # --- discipline -------------------------------------------------------------
+    # --- discipline and errors: every figure here is "lower is better" ----------
+    #
+    # Fouls *won* used to sit here too, which made the group score an average of
+    # a thing to avoid and a thing to seek: a player could score well on
+    # discipline by being kicked a lot. It is a ball-carrying figure, so it now
+    # lives with dribbling.
     _m(
         "fouls",
         "Fouls committed",
-        "Discipline",
+        "Discipline and errors",
         "fouls",
         "minutes",
         "per90",
-        "Fouls conceded. Lower is better.",
+        "Fouls conceded per 90 minutes. Lower is better.",
+        up=False,
+    ),
+    # Not "errors leading to a shot": PitchAPI leaves that field at zero for every
+    # player in 2025/26 and all but 11 in 2026/27, so it ranked everyone equal.
+    _m(
+        "errors_to_goal",
+        "Errors leading to a goal",
+        "Discipline and errors",
+        "errors_to_goal",
+        "minutes",
+        "per90",
+        "Mistakes that led directly to an opposition goal, per 90 minutes. Rare, so "
+        "most players have none. Lower is better.",
         up=False,
     ),
     _m(
-        "fouled",
-        "Fouls won",
-        "Discipline",
-        "fouled",
+        "pens_conceded",
+        "Penalties conceded",
+        "Discipline and errors",
+        "penalties_conceded",
         "minutes",
         "per90",
-        "Fouls drawn from opponents.",
+        "Penalties given away, per 90 minutes. Rare, so most players have none. Lower is better.",
+        up=False,
     ),
     # --- physical (Premier League 2026/27 only) ---------------------------------
     _m(
@@ -716,6 +750,36 @@ METRICS: tuple[Metric, ...] = (
 _BY_SLUG = {m.slug: m for m in METRICS}
 
 
+def score_weights(repeat: dict[str, float]) -> dict[str, float]:
+    """Each metric's weight in its group score: its season-to-season correlation.
+
+    The correlation is the share of a figure's spread that belongs to the player
+    rather than to the season, which is what a weight in a summary should be.
+    Negative correlations are floored at 0 -- a figure that repeats *worse* than
+    chance carries no information about the player. A metric that could not be
+    measured (one season only, or too few players in both) gets the median of
+    those that could, rather than being silently dropped or trusted fully.
+    """
+    measured = [r for r in repeat.values() if np.isfinite(r)]
+    fallback = float(np.median(measured)) if measured else 1.0
+    return {
+        m.slug: max(0.0, float(repeat[m.slug])) if m.slug in repeat else fallback for m in METRICS
+    }
+
+
+def group_score(percentiles: dict[str, float | None], weights: dict[str, float]) -> float | None:
+    """Weighted mean percentile of the measured figures; ``None`` when there is no weight."""
+    pairs = [
+        (p, weights.get(slug, 0.0))
+        for slug, p in percentiles.items()
+        if p is not None and np.isfinite(p)
+    ]
+    total = sum(w for _, w in pairs)
+    if total <= 0:
+        return None
+    return sum(p * w for p, w in pairs) / total
+
+
 def catalogue() -> list[dict]:
     """The metrics as plain dicts, in display order, for the API and the glossary."""
     return [asdict(m) for m in METRICS]
@@ -807,12 +871,13 @@ def build_season_values(frame: pd.DataFrame) -> pd.DataFrame:
             measured = frame.get("pa_physical_minutes", pd.Series(0.0, index=frame.index))
             v = v.where(measured.fillna(0) >= MIN_MINUTES)
         out[metric.slug] = v
-        ranked = (
-            v.where(pools[metric.goalkeeper])
-            .groupby([frame["Season"], frame["role"]])
-            .rank(pct=True, ascending=metric.higher_is_better)
-        )
-        out[f"{metric.slug}__p"] = (ranked * 99).round()
+        pooled = v.where(pools[metric.goalkeeper])
+        keys = [frame["Season"], frame["role"]]
+        ranked = pooled.groupby(keys).rank(pct=True, ascending=metric.higher_is_better)
+        # A figure the source left flat (every player the same, usually all zero)
+        # ranks everyone equal; that is an absence of data, not a middling score.
+        spread = pooled.groupby(keys).transform("nunique")
+        out[f"{metric.slug}__p"] = (ranked * 99).round().where(spread > 1)
     return pd.DataFrame(out, index=frame.index)
 
 
@@ -862,7 +927,136 @@ def build(
     linked = frame[frame["pa_minutes"].notna()].copy()
     values = build_season_values(linked)
     keep = ["League", "Season", "Player", "Team", "role", "minutes", "rating", "pa_minutes"]
+    # EA's own number rides along for :func:`what_ea_rewards`; it is not a metric.
+    keep += [c for c in ("fifa_overall",) if c in linked.columns]
     table = linked[keep].rename(columns={"pa_minutes": "measured_minutes"}).join(values)
     seasons = sorted(totals_by_season)
     repeat = repeatability(values, linked, seasons[-2], seasons[-1]) if len(seasons) >= 2 else {}
     return table.reset_index(drop=True), repeat
+
+
+#: Positions as the "what the best players share" insight groups them.
+INSIGHT_LINES = (
+    ("FWD", "Forwards", ("FWD",)),
+    ("AMW", "Attacking mids and wingers", ("AMW",)),
+    ("MID", "Midfielders", ("MID", "DM")),
+    ("CB", "Centre-backs", ("CB",)),
+    ("FB", "Full-backs", ("FB",)),
+)
+#: A full season's worth of minutes: a rank on less is too noisy to explain anything.
+INSIGHT_MIN_MINUTES = 900
+#: Team strength's own figures, reported separately rather than as the answer.
+_TEAM_FIGURES = ("xg_chain", "xg_buildup")
+
+
+def _within_club(frame: pd.DataFrame, col: str, target: str) -> float:
+    """Rank correlation after taking out each club's average for both columns.
+
+    Only clubs with two or more players in the pool count: with one player there is
+    nothing to compare inside the club. What is left is "the better player *at the
+    same club*", so playing for a strong side cannot explain it.
+    """
+    sub = frame[[col, target, "Team"]].dropna()
+    sub = sub[sub.groupby("Team")[col].transform("size") > 1]
+    if len(sub) < 30:
+        return float("nan")
+    centred = sub[[col, target]] - sub.groupby("Team")[[col, target]].transform("mean")
+    return float(centred[col].corr(centred[target], method="spearman"))
+
+
+def _example(row: pd.Series, best: str) -> dict:
+    return {
+        "player": row["Player"],
+        "team": row["Team"],
+        "ea": int(row["fifa_overall"]),
+        "chain_percentile": None if pd.isna(row["xg_chain__p"]) else int(row["xg_chain__p"]),
+        "best_percentile": None if pd.isna(row[f"{best}__p"]) else int(row[f"{best}__p"]),
+    }
+
+
+def what_ea_rewards(table: pd.DataFrame, repeat: dict[str, float]) -> dict | None:
+    """Which measured figures rise with EA's rating, inside each position.
+
+    Measured against **EA's overall, not OVR**, because OVR's performance half is
+    built from some of these same figures (xG chain, xG build-up, tackles,
+    interceptions -- see ``config/player_rating.yaml``), and a figure correlating
+    with a number made from it is not a finding. EA's scouts never see ours.
+
+    Two correlations per figure: across the whole position, and within club. The
+    first is flattered by team strength -- a squad player at a dominant side is
+    involved in many attacks -- and the gap between the two is the size of that.
+    Only figures that repeat between seasons (not noisy) can be a line's answer.
+
+    Returns ``None`` when there is no EA column or no season with enough players.
+    """
+    if table.empty or "fifa_overall" not in table.columns:
+        return None
+    full = table[(table["minutes"] >= INSIGHT_MIN_MINUTES) & table["fifa_overall"].notna()]
+    if full.empty:
+        return None
+    # The season with the most full-time players: the last complete one, until the
+    # current one overtakes it.
+    season = str(full.groupby("Season").size().idxmax())
+    pool = full[full["Season"].astype(str) == season]
+    candidates = [
+        m.slug
+        for m in METRICS
+        if not m.goalkeeper
+        and m.group != "Physical"
+        and m.slug not in _TEAM_FIGURES
+        and repeat.get(m.slug, 0.0) >= NOISY_BELOW
+    ]
+    lines = []
+    for code, label, roles in INSIGHT_LINES:
+        g = pool[pool["role"].isin(roles)]
+        if len(g) < 40:
+            continue
+        within = {
+            s: _within_club(g, f"{s}__p", "fifa_overall")
+            for s in candidates
+            if f"{s}__p" in g.columns and g[f"{s}__p"].notna().sum() >= 40
+        }
+        within = {s: r for s, r in within.items() if np.isfinite(r)}
+        if not within:
+            continue
+        best = max(within, key=lambda s: within[s])
+        least = min(within, key=lambda s: within[s])
+
+        def corr(slug: str, g: pd.DataFrame = g) -> float:
+            return round(float(g[f"{slug}__p"].corr(g["fifa_overall"], method="spearman")), 2)
+
+        top = g.sort_values("fifa_overall", ascending=False).iloc[0]
+        # A modest player by EA who is nonetheless in on most of the attacks: the
+        # cleanest illustration of what team strength does to an involvement figure.
+        modest = g[g["fifa_overall"] < g["fifa_overall"].median()].dropna(subset=["xg_chain__p"])
+        flattered = (
+            modest.sort_values("xg_chain__p", ascending=False).iloc[0] if not modest.empty else None
+        )
+        lines.append(
+            {
+                "line": code,
+                "label": label,
+                "n": int(len(g)),
+                "chain": {
+                    "all": corr("xg_chain"),
+                    "within_club": round(_within_club(g, "xg_chain__p", "fifa_overall"), 2),
+                },
+                "best": {
+                    "slug": best,
+                    "label": _BY_SLUG[best].label,
+                    "all": corr(best),
+                    "within_club": round(within[best], 2),
+                },
+                "least": {
+                    "slug": least,
+                    "label": _BY_SLUG[least].label,
+                    "all": corr(least),
+                    "within_club": round(within[least], 2),
+                },
+                "top": _example(top, best),
+                "flattered": None if flattered is None else _example(flattered, best),
+            }
+        )
+    if not lines:
+        return None
+    return {"season": season, "min_minutes": INSIGHT_MIN_MINUTES, "lines": lines}

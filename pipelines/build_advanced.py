@@ -59,6 +59,7 @@ def main() -> int:
         return 1
 
     write_csv(table, OUTPUT)
+    weights = advanced.score_weights(repeat)
     meta = {
         "built_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "seasons": sorted(totals),
@@ -70,9 +71,11 @@ def main() -> int:
                 "repeatability": repeat.get(m["slug"]),
                 "noisy": repeat.get(m["slug"]) is not None
                 and repeat[m["slug"]] < advanced.NOISY_BELOW,
+                "weight": round(weights[m["slug"]], 3),
             }
             for m in advanced.catalogue()
         ],
+        "what_ea_rewards": advanced.what_ea_rewards(table, repeat),
     }
     write_json(meta, CATALOGUE)
     for season in sorted(totals):

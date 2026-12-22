@@ -122,7 +122,7 @@ export default function AdvancedProfile({
               <span
                 className="text-xs font-data font-bold px-1.5 rounded"
                 style={{ background: getRatingBg(g.score), color: '#000' }}
-                title="Average percentile of the figures below"
+                title="Average percentile of the figures below, each weighted by how well it repeats from one season to the next, so ~ figures count for little"
               >
                 {g.score}
               </span>

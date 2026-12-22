@@ -169,10 +169,57 @@ export interface OnePlayerInsight {
   squad_rps_matches: number;
 }
 
+/** One of the match model's four input families, from the recorded walk-forward runs. */
+export interface PredictionFamily {
+  family: string;
+  label: string;
+  /** Fair share of the model's gain over a base-rate forecast; the four sum to 1. */
+  share: number;
+  /** The gain this family reaches on its own, as a share of the full model's. */
+  alone: number;
+  /** RPS change when removed from the full model; positive means it was missed. */
+  removed_delta: number;
+  removed_low: number;
+  removed_high: number;
+  matches: number;
+}
+
 export interface RatingInsights {
   lines: LineValidity[];
   overall: LineValidity | null;
   one_player: OnePlayerInsight | null;
+  families: PredictionFamily[];
+}
+
+export interface EaCorrelation {
+  all: number;
+  within_club: number;
+}
+
+export interface EaInsightExample {
+  player: string;
+  team: string;
+  ea: number;
+  chain_percentile: number | null;
+  best_percentile: number | null;
+}
+
+/** What the players EA rates highest share, inside one position. */
+export interface EaInsightLine {
+  line: string;
+  label: string;
+  n: number;
+  chain: EaCorrelation;
+  best: EaCorrelation & { slug: string; label: string };
+  least: EaCorrelation & { slug: string; label: string };
+  top: EaInsightExample;
+  flattered: EaInsightExample | null;
+}
+
+export interface WhatEaRewards {
+  season: string;
+  min_minutes: number;
+  lines: EaInsightLine[];
 }
 
 /** A season we rated far above EA, and what EA did about it afterwards. */
@@ -333,6 +380,7 @@ export const api = {
   advancedSquad: (team: string, season?: string) => fetchAdvancedSquad(team, season),
   advancedTable: (query: AdvancedTableQuery) => fetchAdvancedTable(query),
   advancedMetrics: () => get<AdvancedCatalogue>('/advanced/metrics'),
+  advancedInsights: () => get<WhatEaRewards>('/advanced/insights'),
 
   /** Players who most resemble this one. See `SimilarPlayers` for the two axes. */
   similar: (name: string, options: SimilarQuery = {}) => fetchSimilar(name, options),

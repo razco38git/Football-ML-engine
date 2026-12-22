@@ -443,3 +443,21 @@ def test_no_team_ratings_is_a_404_naming_the_pipeline(
 
     assert response.status_code == 404
     assert "build_players" in response.json()["detail"]
+
+
+def test_the_four_input_families_are_published_with_their_recorded_numbers(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Discover card reads these; the squad row must agree with the ablation
+    the one-player card quotes, or the page would contradict itself."""
+    monkeypatch.setattr(api.state, "tmh", MATCHES)
+
+    families = {f["family"]: f for f in client.get("/insights/ratings").json()["families"]}
+
+    assert set(families) == {"form", "elo", "xg", "squad"}
+    assert sum(f["share"] for f in families.values()) == pytest.approx(1.0, abs=0.001)
+    assert families["squad"]["removed_delta"] == api.SQUAD_ABLATION["delta"]
+    # Only form and Elo are missed when taken away on their own.
+    for name, f in families.items():
+        significant = f["removed_low"] > 0
+        assert significant == (name in {"form", "elo"})
