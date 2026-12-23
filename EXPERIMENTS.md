@@ -2937,8 +2937,92 @@ total xG exists, so npxG, PPDA and deep completions would stay empty regardless.
 Per-90 values and role percentiles for 61 figures (value of every action, chance
 creation, progression, duels, discipline, goalkeeping, physical) from PitchAPI's
 two free seasons, in `player_advanced.csv`. **Descriptive only; OVR and the match
-model never read it.** Blended into the performance rating they moved a squad
+model never read it** (four defensive figures later joined OVR; see the next entry). Blended into the performance rating they moved a squad
 check by +0.011 (90% [-0.004, +0.024]), no demonstrated effect, and two seasons
 cannot be validated by walk-forward RPS. Figures that do not repeat between
 seasons (correlation under 0.40) are marked `~`, not hidden. See
 `docs/ADVANCED-METRICS.md` for coverage against Scout Lab's 82 figures.
+
+# Which new metrics belong in the rating (2026-12-23)
+
+**Question.** Do any of PitchAPI's figures make player ratings better, and should
+they join the performance half of OVR? The earlier check (squads against goal
+difference, one season pair) could not tell. PitchAPI's per-match files allow a
+sharper one: who actually played.
+
+**Design, written before the run.** Rate players on one set of matches with the
+production code (`rate_players`, the shipped config, the 50/50 EA blend), feeding
+it per-90 inputs rebuilt from PitchAPI's match files. Then, for each *later*
+match, take each side's minutes-weighted rating of the players who played, and
+correlate the home-minus-away gap with the match's xG difference (goal difference
+second). Two folds with no shared matches: 2025/26 to 10 Jan -> the rest of
+2025/26 (885 matches), and all of 2025/26 -> 2026/27 to 13 Dec (699; the model's
+own timing). Eight candidate groups, each added as a sub-rating at 0.20 of the
+composite (0.50 for "all"), weights = season-to-season repeatability. **Pass:**
+better in both folds, pooled 95% interval above zero, pooled goal-difference gain
+not negative. Bootstrap over matches, 2,000 draws.
+
+**How good the ratings are** (correlation of line-up gap with xG difference):
+
+| | fold A | fold B |
+|---|---|---|
+| bookmakers (closing prices) | 0.522 | 0.552 |
+| **OVR** | **0.469** | **0.497** |
+| PitchAPI's own match ratings, averaged | 0.449 | 0.502 |
+| performance half alone | 0.461 | 0.489 |
+| EA alone | 0.422 | 0.460 |
+
+The rebuilt OVR scores 0.497 against the published rating's 0.499 in fold B, so
+the harness is faithful. The 50/50 blend beats either half in both folds. With
+each club's fixed strength removed (only rotation and absences left), every
+rating falls to about 0.09: the ratings know the club far better than who is on
+the pitch, and EA alone is worst at that.
+
+**Candidates** (gain over OVR, correlation points):
+
+| group | fold A | fold B | pooled [95%] | goals pooled [95%] | |
+|---|---|---|---|---|---|
+| defending+ (clearances, blocks, recoveries, dribbled past) | +0.0040 | +0.0023 | +0.0031 [+0.0004, +0.0061] | +0.0006 [-0.0025, +0.0037] | **pass** |
+| all figures at 0.50 | +0.0027 | +0.0037 | +0.0032 [-0.0005, +0.0068] | +0.0050 [+0.0015, +0.0085] | near miss |
+| duels | -0.0009 | +0.0034 | +0.0012 [-0.0029, +0.0054] | +0.0010 | no |
+| ball security | -0.0006 | +0.0028 | +0.0011 [-0.0034, +0.0054] | +0.0046 | no |
+| creating+ | -0.0008 | +0.0013 | +0.0003 [-0.0012, +0.0018] | -0.0003 | no |
+| progression | -0.0025 | +0.0027 | +0.0001 [-0.0029, +0.0029] | +0.0032 | no |
+| value (xT, VAEP) | -0.0024 | +0.0023 | -0.0001 [-0.0030, +0.0030] | +0.0005 | no |
+| keeper goals prevented (0.30 of GK) | -0.0007 | -0.0000 | -0.0003 [-0.0016, +0.0009] | -0.0003 | no |
+
+**Afterwards, exploratory.** The pass holds with unrated players counted at the
+10th or 50th percentile instead of the 25th (+0.0042, +0.0031, both intervals
+above zero). On the ~450 matches where both sides are 80%+ rated it is +0.0032
+with an interval across zero (a third of the sample). It is mostly centre backs
+(+0.0021 [+0.0005, +0.0037]); recoveries and clearances carry it, and
+`dribbled_past` **alone predicts worse** (-0.0091 [-0.0143, -0.0035]). It was
+kept because the group was tested whole: removing it now would be choosing on the
+test matches. With club effects removed the gain disappears (-0.0017 and
+-0.0069, both across zero), so it separates clubs' defences, not team-mates.
+
+**Shipped** as `defensive_work` for CB, FB, DM and MID (0.25 against the existing
+1.00, i.e. 0.20 of the composite), from `players/pitch_defending.py`. PitchAPI
+covers 2025/26 on; `supplementary_sub_ratings` leaves it out of earlier seasons'
+weights instead of counting it unmeasured, so they are rated exactly as before
+(asserted on 1516, 2021, 2425 and 2526 without the figures). `build_players`
+re-rates the covered seasons from their published inputs, and `fetch_pitchapi`
+now runs before it in the weekly.
+
+**Checks on the production path.**
+- The old config re-rates the published 2025/26 and 2026/27 rows identically
+  except one player in each (Mazraoui, Muharemovic: 1 point, before any change).
+- 37% of rated players move by 1 point, 8-11% by 2, under 2% by 3 or more, at
+  most 6 (Pepelu 2025/26). Forwards, attacking midfielders and keepers do not move.
+- Line-up check with the published-path ratings, fold B: 0.4986 -> 0.5000,
+  +0.0014 [-0.0017, +0.0046]. Same matches as the test, so a check, not evidence.
+- Walk-forward RPS, strength rebuilt from each: 2025/26 identical (strength is
+  joined from the previous season); 2026/27, 744 matches, 0.20158 -> 0.20159,
+  +0.00001 [-0.00014, +0.00017]. Nothing broke, and nothing is claimed for
+  prediction.
+
+**Limits.** The gain is small, about a twentieth of the distance to the
+bookmakers. Two seasons only. Confirm on 2026/27's January to May matches,
+which no part of this has seen, before changing the group; the same rule then
+decides whether `dribbled_past` leaves.
+

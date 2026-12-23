@@ -37,6 +37,7 @@ const ATTRIBUTES: Record<string, { key: keyof PlayerRating; label: string; short
   CB: [
     { key: 'sub_team_defence', label: 'Team defence', short: 'TDF' },
     { key: 'sub_defending', label: 'Ball-winning', short: 'BWN' },
+    { key: 'sub_defensive_work', label: 'Defensive work', short: 'DWK' },
     { key: 'sub_involvement', label: 'Build-up', short: 'BLD' },
     { key: 'sub_creation', label: 'Creation', short: 'CRE' },
     { key: 'sub_finishing', label: 'Finishing', short: 'FIN' },
@@ -48,6 +49,7 @@ const ATTRIBUTES: Record<string, { key: keyof PlayerRating; label: string; short
   // on ball-winning and 30% on his club's clean sheets. See EXPERIMENTS.md.
   FB: [
     { key: 'sub_defending', label: 'Ball-winning', short: 'BWN' },
+    { key: 'sub_defensive_work', label: 'Defensive work', short: 'DWK' },
     { key: 'sub_creation', label: 'Creation & crossing', short: 'CRE' },
     { key: 'sub_involvement', label: 'Build-up', short: 'BLD' },
     { key: 'sub_finishing', label: 'Finishing', short: 'FIN' },
@@ -56,6 +58,7 @@ const ATTRIBUTES: Record<string, { key: keyof PlayerRating; label: string; short
   // Same four bars, ordered by what the role is for.
   DM: [
     { key: 'sub_defending', label: 'Ball-winning', short: 'BWN' },
+    { key: 'sub_defensive_work', label: 'Defensive work', short: 'DWK' },
     { key: 'sub_involvement', label: 'Build-up', short: 'BLD' },
     { key: 'sub_creation', label: 'Creation', short: 'CRE' },
     { key: 'sub_finishing', label: 'Finishing', short: 'FIN' },
@@ -64,6 +67,7 @@ const ATTRIBUTES: Record<string, { key: keyof PlayerRating; label: string; short
     { key: 'sub_creation', label: 'Creation', short: 'CRE' },
     { key: 'sub_involvement', label: 'Build-up', short: 'BLD' },
     { key: 'sub_defending', label: 'Ball-winning', short: 'BWN' },
+    { key: 'sub_defensive_work', label: 'Defensive work', short: 'DWK' },
     { key: 'sub_finishing', label: 'Finishing', short: 'FIN' },
   ],
   AMW: [
@@ -102,6 +106,17 @@ const STAND_IN_ATTRIBUTE: Record<string, { key: keyof PlayerRating; label: strin
 };
 
 /**
+ * Defensive work (clearances, blocks, recoveries, dribbled past) comes from
+ * PitchAPI, whose free plan starts in 2025/26. Earlier seasons are rated
+ * without it, so the column is left out there rather than shown as dashes.
+ */
+const DEFENSIVE_WORK_FROM = '2526';
+
+function hasDefensiveWork(season?: string | null) {
+  return season == null || season === '' || String(season) >= DEFENSIVE_WORK_FROM;
+}
+
+/**
  * A position's attributes for the season on screen.
  *
  * Build-up comes from Understat's xGChain and xGBuildup and nothing else serves
@@ -110,8 +125,10 @@ const STAND_IN_ATTRIBUTE: Record<string, { key: keyof PlayerRating; label: strin
  * Understat too poorly to publish. Only Bzzoiro counts duels, so without it
  * there is nothing to put in the duel column either.
  */
-function attributesFor(position: string, standIn: StandIn) {
-  const all = ATTRIBUTES[position] ?? [];
+function attributesFor(position: string, standIn: StandIn, season?: string | null) {
+  const all = (ATTRIBUTES[position] ?? []).filter(
+    a => a.key !== 'sub_defensive_work' || hasDefensiveWork(season),
+  );
   if (!standIn) return all;
   const kept = all.filter(a => a.key !== 'sub_involvement');
   const added = STAND_IN_ATTRIBUTE[position];
@@ -413,7 +430,7 @@ function PlayerDetailPanel({ player, standIn, onClose }: {
   standIn: StandIn;
   onClose: () => void;
 }) {
-  const attributes = attributesFor(player.position, standIn);
+  const attributes = attributesFor(player.position, standIn, player.season);
   const color = teamColor(player.team);
 
   // The table row has no EA attributes or percentiles — only the per-player
@@ -630,7 +647,8 @@ export default function PlayerDatabase() {
 
   // Empty while "All positions" is selected, which is what makes the attribute
   // headers unsortable there.
-  const selectedAttributes = position === 'All' ? [] : attributesFor(position, standIn);
+  const selectedAttributes =
+    position === 'All' ? [] : attributesFor(position, standIn, data?.season ? String(data.season) : null);
   // Without Bzzoiro some positions have only three attributes; mixed positions
   // keep every slot, because a centre back still fills the last one.
   const slots = SLOTS.filter(i => position === 'All' || i < selectedAttributes.length);
@@ -651,7 +669,8 @@ export default function PlayerDatabase() {
   const changePosition = (next: string) => {
     setPosition(next);
     if (sort.startsWith('sub_')) {
-      const allowed = next === 'All' ? [] : attributesFor(next, standIn);
+      const allowed =
+        next === 'All' ? [] : attributesFor(next, standIn, data?.season ? String(data.season) : null);
       if (!allowed.some(a => a.key === sort)) {
         setSort('rating');
         setDescending(true);
@@ -982,7 +1001,7 @@ export default function PlayerDatabase() {
               </thead>
               <tbody>
                 {data.players.map((p, i) => {
-                  const attributes = attributesFor(p.position, standIn);
+                  const attributes = attributesFor(p.position, standIn, p.season);
                   return (
                     <tr
                       key={`${p.player}-${p.team}-${i}`}

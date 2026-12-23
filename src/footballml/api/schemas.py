@@ -495,6 +495,8 @@ class PlayerRating(BaseModel):
     sub_volume: int | None = None
     sub_defending: int | None = None
     sub_team_defence: int | None = None
+    #: Clearances, blocks, recoveries and being dribbled past (PitchAPI, 2025/26 on).
+    sub_defensive_work: int | None = None
     sub_shot_stopping: int | None = None
     sub_reliability: int | None = None
     sub_workload: int | None = None

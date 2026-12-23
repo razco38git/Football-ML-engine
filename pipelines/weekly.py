@@ -118,6 +118,12 @@ STEPS: tuple[Step, ...] = (
     # says so itself: such a rebuild "must not be presented as including
     # matches played since". Carrying xG forward was safe because the gap
     # stayed visible as NaN; here it would not be.
+    # Before `build_players`, which reads it: the `defensive_work` sub-rating
+    # (clearances, blocks, recoveries, dribbled past) comes from these match
+    # files. Optional all the same. The download needs `PITCHAPI_KEY`; without
+    # it the fetch says so and the ratings use the last download, which stays
+    # true of the matches it covers -- staleness, not corruption.
+    Step("fetch_pitchapi", (), "download new match statistics", required=False),
     Step(
         "build_players",
         ("--start-season", "1415"),
@@ -134,12 +140,8 @@ STEPS: tuple[Step, ...] = (
         "rebuild the pre-season squad rating and the rating insights",
         required=False,
     ),
-    # Display only: nothing here is read by a rating, a feature or the model, so
-    # both are optional and neither can cost the retrain. The download needs
-    # `PITCHAPI_KEY`; without it the fetch says so and the page keeps the last
-    # download's numbers, which stay true of the matches they cover. The build
-    # follows `build_players` because it links to that file's players.
-    Step("fetch_pitchapi", (), "download new match statistics for the profiles", required=False),
+    # The profiles' build follows `build_players` because it links to that
+    # file's players. Display only, so optional.
     Step(
         "build_advanced",
         (),

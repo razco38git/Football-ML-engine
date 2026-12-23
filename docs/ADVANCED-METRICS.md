@@ -51,9 +51,13 @@ full-backs 0.42), shot-creating actions (wingers 0.30), through balls (forwards
 
 ## What it is not
 
-* **Not part of OVR.** Blended into the performance rating at 50% it changed a
-  squad-versus-goal-difference check by +0.011, 90% interval [-0.004, +0.024]:
-  no demonstrated effect.
+* **Not part of OVR, with one exception.** Four defensive figures (clearances,
+  blocks, recoveries, times dribbled past) became the `defensive_work`
+  sub-rating for centre backs, full backs and midfielders, after a line-up test
+  in which they were the only one of eight groups to pass. Everything else here
+  stays descriptive: action values, progression, duels, creation and ball
+  security did not improve the rating. See EXPERIMENTS.md, "Which new metrics
+  belong in the rating".
 * **Not a match-model feature.** The model trains on seasons from 2014 and two
   seasons of these figures cannot be validated by walk-forward RPS.
 * **Not Scout Lab's data.** Its app is view-only, states no source and no licence.

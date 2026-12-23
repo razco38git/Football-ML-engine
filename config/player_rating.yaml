@@ -260,12 +260,20 @@ positions:
         interceptions_padj: 1.0
         tackles_won_per90: 1.0
         tackles_won_padj: 1.0
+      # See the centre-back note on `defensive_work`.
+      defensive_work:
+        pa_clearances_padj: 0.53
+        pa_blocks_padj: 0.33
+        pa_recoveries_padj: 0.59
+        pa_dribbled_past_padj: -0.46
     sub_rating_weights:
       creation: 0.28
       involvement: 0.27
       finishing: 0.17
       defending: 0.20
       volume: 0.08
+      # 0.25 of 1.00 = 0.20 of the composite where measured.
+      defensive_work: 0.25
 
   MID:
     label: Central midfielder
@@ -290,12 +298,20 @@ positions:
         interceptions_padj: 1.0
         tackles_won_per90: 1.0
         tackles_won_padj: 1.0
+      # See the centre-back note on `defensive_work`.
+      defensive_work:
+        pa_clearances_padj: 0.53
+        pa_blocks_padj: 0.33
+        pa_recoveries_padj: 0.59
+        pa_dribbled_past_padj: -0.46
     sub_rating_weights:
       creation: 0.28
       involvement: 0.27
       finishing: 0.17
       defending: 0.20
       volume: 0.08
+      # 0.25 of 1.00 = 0.20 of the composite where measured.
+      defensive_work: 0.25
 
   FB:
     label: Full back
@@ -368,12 +384,20 @@ positions:
         team_xga_per_match: -2.0
         team_ga_per_match: -1.0
         team_clean_sheet_pct: 1.0
+      # See the centre-back note on `defensive_work`.
+      defensive_work:
+        pa_clearances_padj: 0.53
+        pa_blocks_padj: 0.33
+        pa_recoveries_padj: 0.59
+        pa_dribbled_past_padj: -0.46
     sub_rating_weights:
       defending: 0.38
       creation: 0.32
       involvement: 0.25
       finishing: 0.05
       team_defence: 0.0
+      # 0.25 of 1.00 = 0.20 of the composite where measured.
+      defensive_work: 0.25
 
   CB:
     label: Centre back
@@ -502,12 +526,41 @@ positions:
         team_xga_per_match: -2.0
         team_ga_per_match: -1.0
         team_clean_sheet_pct: 1.0
+      # Clearances, blocks, ball recoveries and being dribbled past, from
+      # PitchAPI's match files: the counts FBref stopped publishing. Per 90 and
+      # adjusted for the opponent's share of the ball. PitchAPI's free plan
+      # covers 2025/26 on, so earlier seasons have none of it and are rated
+      # exactly as before -- see `supplementary_sub_ratings`.
+      #
+      # Weights are each figure's season-to-season repeatability. Chosen by a
+      # line-up test written down before it ran (2026-12-23, eight candidate
+      # groups): rate players on one set of matches, then ask which rating's
+      # line-up gap better predicts the xG difference of later matches.
+      #
+      #   test                               today   with this   gain
+      #   2025/26 to 10 Jan -> rest of it    0.469   0.473       +0.0040
+      #   2025/26 -> 2026/27 to 13 Dec       0.497   0.499       +0.0023
+      #   pooled, 95% interval                                   +0.0031 [+0.0004, +0.0061]
+      #
+      # The only group of eight to pass. Action values (xT, VAEP),
+      # progression, duels, extra creation and ball security did not. The gain
+      # is small, mostly carried by centre backs, and it separates clubs'
+      # defences rather than team-mates. `dribbled_past` alone predicted
+      # *worse* (-0.009) and is kept only because the group was tested whole;
+      # dropping it needs a fresh test on matches not yet played.
+      defensive_work:
+        pa_clearances_padj: 0.53
+        pa_blocks_padj: 0.33
+        pa_recoveries_padj: 0.59
+        pa_dribbled_past_padj: -0.46
     sub_rating_weights:
       defending: 0.32
       involvement: 0.24
       creation: 0.07
       finishing: 0.07
       team_defence: 0.30
+      # 0.25 of 1.00 = 0.20 of the composite where measured.
+      defensive_work: 0.25
 
   GK:
     label: Goalkeeper
@@ -539,6 +592,14 @@ positions:
       # matters, and save percentage is a rate, so it needs no volume
       # adjustment.
       workload: 0.0
+
+# Sub-ratings from a source that covers only some seasons. Where a season has
+# none of one, it is left out of that season's weights rather than counted as
+# unmeasured -- so it cannot raise EA's share of an older rating through
+# `unmeasured_shift`, and seasons before the source began are rated exactly as
+# they were.
+supplementary_sub_ratings:
+  - defensive_work
 
 # Discipline applies to every outfield role and only ever subtracts.
 discipline:

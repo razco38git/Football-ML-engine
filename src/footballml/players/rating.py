@@ -305,6 +305,28 @@ def _weighted(
     )
 
 
+def _season_weights(
+    frame: pd.DataFrame, weights: dict[str, float], config: dict[str, Any]
+) -> dict[str, float]:
+    """The sub-rating weights a (role, season) block is judged on.
+
+    A *supplementary* sub-rating comes from a source that covers only some
+    seasons (`defensive_work` needs PitchAPI, which starts in 2025/26). Where a
+    season has none of it, it is left out of the weights entirely rather than
+    counted as unmeasured. Counting it would raise EA's share of every earlier
+    rating through `measured_share`, and a gap in what a source offers is not a
+    gap in what the season measured. Left out, those seasons are rated exactly
+    as before: the remaining weights renormalise to their old proportions.
+    """
+    supplementary = set(config.get("supplementary_sub_ratings", ()))
+    return {
+        name: weight
+        for name, weight in weights.items()
+        if name not in supplementary
+        or (name in frame.columns and frame[name].notna().mean() >= MIN_METRIC_COVERAGE)
+    }
+
+
 def _peak_over_rated_sub_ratings(
     work: pd.DataFrame, config: dict, present: list[str] | None = None
 ) -> pd.Series:
@@ -474,14 +496,15 @@ def rate_players(players: pd.DataFrame, config: dict[str, Any] | None = None) ->
         # anyway. What is left is weaker, visibly so: `sub_defending` comes
         # back blank rather than as a plausible 50.
         frame = pd.DataFrame(sub_values)
-        composite = _weighted(frame, spec["sub_rating_weights"], max_missing_weight=1.0)
+        weights = _season_weights(frame, spec["sub_rating_weights"], config)
+        composite = _weighted(frame, weights, max_missing_weight=1.0)
         # The share of the role's definition that survived, for this pool. A
         # 2014/15 centre back keeps 38% of his: `defending` is 62% of the
         # composite and FBref served no `misc` table that season, so what is
         # left is passing and goals. The composite is still published -- see
         # the note above on why refusing twice is wrong -- but it is published
         # with how much of it was measured, and the blend reads that.
-        _, measured = usable_weights(frame, spec["sub_rating_weights"])
+        _, measured = usable_weights(frame, weights)
         measured_shares.loc[block.index] = measured
 
         # Discipline only ever costs: a clean player is not rewarded, a
