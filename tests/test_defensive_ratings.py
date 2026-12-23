@@ -370,8 +370,11 @@ def test_the_shipped_config_is_what_the_sweep_chose() -> None:
     assert fb["team_defence"] == 0.0
     assert fb["defending"] == pytest.approx(0.38), "full backs keep production weights"
     for role in ("CB", "FB"):
+        # `defensive_work` sits on top, in the seasons PitchAPI covers; without
+        # it the weights this sweep chose are exactly what is left.
+        extra = set(config.get("supplementary_sub_ratings", ()))
         weights = config["positions"][role]["sub_rating_weights"]
-        assert sum(weights.values()) == pytest.approx(1.0), role
+        assert sum(w for k, w in weights.items() if k not in extra) == pytest.approx(1.0), role
         # The definition is present for both, whatever it is weighted at.
         assert set(config["positions"][role]["sub_ratings"]["team_defence"]) == {
             "team_xga_per_match",
@@ -410,9 +413,10 @@ def test_conceding_counts_against_a_defender() -> None:
 def test_every_variant_still_sums_to_one() -> None:
     """A composite whose weights do not sum to 1 is not on the same scale."""
     config = load_config()
+    extra = set(config.get("supplementary_sub_ratings", ()))
     for name, variant in sweep.variants(config):
         weights = variant["positions"]["CB"]["sub_rating_weights"]
-        assert sum(weights.values()) == pytest.approx(1.0), name
+        assert sum(w for k, w in weights.items() if k not in extra) == pytest.approx(1.0), name
 
 
 def test_the_share_variant_keeps_the_other_groups_in_proportion() -> None:

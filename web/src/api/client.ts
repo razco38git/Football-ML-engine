@@ -528,6 +528,8 @@ export interface PlayerRating {
   sub_volume: number | null;
   sub_defending: number | null;
   sub_team_defence: number | null;
+  /** Clearances, blocks, recoveries, being dribbled past. 2025/26 on only. */
+  sub_defensive_work?: number | null;
   sub_shot_stopping: number | null;
   sub_reliability: number | null;
   sub_workload: number | null;

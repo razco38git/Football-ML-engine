@@ -2072,6 +2072,7 @@ _PLAYER_SUBS = (
     "volume",
     "defending",
     "team_defence",
+    "defensive_work",
     "shot_stopping",
     "reliability",
     "workload",

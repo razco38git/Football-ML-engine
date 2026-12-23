@@ -19,9 +19,9 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from footballml.data import PROCESSED_DIR  # noqa: E402
+from footballml.data import PROCESSED_DIR, RAW_DIR  # noqa: E402
 from footballml.ingest.understat import UNDERSTAT_LEAGUES, season_labels  # noqa: E402
-from footballml.players import cache  # noqa: E402
+from footballml.players import cache, pitch_defending  # noqa: E402
 from footballml.players.fallback import keep_published_history  # noqa: E402
 from footballml.players.ingest import fetch_player_seasons  # noqa: E402
 from footballml.players.rating import latest_ratings, rate_players  # noqa: E402
@@ -120,6 +120,10 @@ def main() -> None:
     # With FBref standing in for the season in progress, the finished seasons
     # stay exactly as they were published: they are a model input.
     rated = keep_published_history(rated, OUTPUT)
+    # Defensive work comes from PitchAPI, which covers 2025/26 on. Applied after
+    # the carry-forward so a finished season keeps its published inputs and
+    # gains only the new formula.
+    rated = pitch_defending.rerate(rated, RAW_DIR / "pitchapi")
     PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
     _write_csv(rated, OUTPUT)
     log.info("Wrote %s", OUTPUT)

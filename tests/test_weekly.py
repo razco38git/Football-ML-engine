@@ -257,6 +257,12 @@ def test_the_profiles_are_built_from_a_fresh_download_and_the_current_players() 
     assert order.index("fetch_pitchapi") < order.index("build_advanced")
 
 
+def test_the_ratings_are_built_after_the_match_download() -> None:
+    """`defensive_work` reads PitchAPI's match files, so the download comes first."""
+    order = [s.name for s in weekly.STEPS]
+    assert order.index("fetch_pitchapi") < order.index("build_players")
+
+
 def test_the_backtest_runs_after_the_publication_path_and_before_european() -> None:
     """Order, stated as the two constraints that produced it.
 
