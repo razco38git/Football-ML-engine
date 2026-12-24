@@ -13,7 +13,9 @@ well-defined answer once the model changes.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -26,6 +28,62 @@ from footballml.models.match_model import MatchPredictor
 
 MODEL_DIR = PROJECT_ROOT / "models"
 LATEST = "latest"
+
+#: Sidecar holding the artifact's SHA-256, written beside ``model.joblib``.
+CHECKSUM = "model.joblib.sha256"
+
+
+class ModelIntegrityError(RuntimeError):
+    """The artifact on disk is not the one that was saved.
+
+    ``joblib.load`` unpickles, and unpickling runs code: a model file is a
+    program. So a file that does not match its recorded hash is refused before
+    it is opened, not after.
+    """
+
+
+def file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def write_checksum(target: Path) -> str:
+    """Record the hash of ``target/model.joblib``; returns it."""
+    value = file_sha256(target / "model.joblib")
+    (target / CHECKSUM).write_text(value + "\n", encoding="utf-8")
+    return value
+
+
+def verify_checksum(target: Path, required: bool) -> None:
+    """Refuse an artifact whose hash does not match its sidecar.
+
+    ``required`` decides what a *missing* sidecar means. Artifacts trained
+    before the sidecar existed have none, and a home install keeps loading
+    them; a public deployment ships only artifacts that went through
+    ``pipelines.export_bundle``, so there a missing sidecar is itself a fault.
+    """
+    sidecar = target / CHECKSUM
+    if not sidecar.exists():
+        if required:
+            raise ModelIntegrityError(f"{target.name}: no {CHECKSUM}; refusing to unpickle")
+        return
+    expected = sidecar.read_text(encoding="utf-8").strip().lower()
+    actual = file_sha256(target / "model.joblib")
+    if expected != actual:
+        raise ModelIntegrityError(
+            f"{target.name}: model.joblib does not match {CHECKSUM}; refusing to unpickle"
+        )
+
+
+def checksum_required() -> bool:
+    """Whether a missing sidecar is fatal: on public deployments, by default."""
+    flag = os.environ.get("FOOTBALLIQ_REQUIRE_MODEL_CHECKSUM")
+    if flag is None:
+        flag = os.environ.get("FOOTBALLIQ_PUBLIC", "")
+    return flag.strip().lower() in {"1", "true", "yes", "on"}
 
 
 @dataclass
@@ -71,6 +129,7 @@ def save(
     target.mkdir(parents=True, exist_ok=True)
 
     joblib.dump(model, target / "model.joblib")
+    write_checksum(target)
     (target / "metadata.json").write_text(json.dumps(asdict(metadata), indent=2), encoding="utf-8")
 
     if mark_latest:
@@ -98,6 +157,7 @@ def load(
     if not target.exists():
         raise FileNotFoundError(f"Model version {version!r} not found in {directory}")
 
+    verify_checksum(target, required=checksum_required())
     model: MatchPredictor = joblib.load(target / "model.joblib")
     raw: dict[str, Any] = json.loads((target / "metadata.json").read_text(encoding="utf-8"))
     return model, ModelMetadata(**raw)

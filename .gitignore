@@ -49,3 +49,6 @@ logs/
 # Ablation-ladder per-match predictions: ~7MB, derived, and exactly
 # reproducible by re-running (random_state is fixed).
 experiments/**/predictions.csv.gz
+
+# Deployment bundle: exported data and model, rebuilt by pipelines.export_bundle.
+/deploy/bundle/

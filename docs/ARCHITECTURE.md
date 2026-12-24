@@ -190,12 +190,13 @@ The part that is easy to skip and should not be.
 rewards being confidently right, punishes being confidently wrong, and unlike
 accuracy it cares about the whole distribution rather than just the top pick.
 
-Where it currently stands, on 20,108 walk-forward matches:
+Where it currently stands, on 20,507 walk-forward matches (recomputed from the
+committed results by `python -m pipelines.report`; see `docs/RESULTS.md`):
 
 ```
-  base rate (always predict the average)   0.2301
-  this model                               0.1992
-  the bookmakers                           0.1949
+  base rate (each season's training frequencies)   0.2302
+  this model                                       0.1992
+  the bookmakers                                   0.1950
 ```
 
 **A change is measured, not argued.** The walk-forward backtest trains on

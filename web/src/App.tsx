@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import Discover from './components/Discover';
 import ErrorBoundary from './components/ErrorBoundary';
+import { HealthBadge, HealthBanner } from './components/HealthStatus';
 import MatchPredictor from './components/MatchPredictor';
 import PlayerDatabase from './components/PlayerDatabase';
 import PlayerLab from './components/PlayerLab';
@@ -87,16 +88,11 @@ export default function App() {
             ))}
           </nav>
 
-          {/* Live badge */}
-          <div
-            className="flex items-center gap-2 px-3 py-1.5 rounded-full ml-4 flex-shrink-0"
-            style={{ background: 'rgba(0,230,118,0.1)', border: '1px solid rgba(0,230,118,0.25)' }}
-          >
-            <div className="w-1.5 h-1.5 rounded-full" style={{ background: '#00e676', boxShadow: '0 0 6px #00e676', animation: 'pulse 2s infinite' }} />
-            <span className="text-xs font-display font-bold" style={{ color: '#00e676' }}>LIVE</span>
-          </div>
+          {/* Status badge, driven by the API's monitoring checks */}
+          <HealthBadge />
         </div>
       </header>
+      <HealthBanner />
 
       {/* Main content */}
       <main className="max-w-7xl mx-auto px-6 py-8">
@@ -119,7 +115,9 @@ export default function App() {
         style={{ borderTop: '1px solid var(--border)' }}
       >
         <p className="text-xs" style={{ color: 'var(--muted-foreground)' }}>
-          FootballIQ · football-data.co.uk, Understat, FBref and EA FC · For analytical purposes only
+          FootballIQ · Data: football-data.co.uk, Understat, FBref, PitchAPI, Bzzoiro and EA FC
+          ratings, each under its own terms · A portfolio project for analysis only — not betting
+          advice
         </p>
       </footer>
 

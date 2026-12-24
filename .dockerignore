@@ -1,0 +1,14 @@
+# Allowlist: the image gets the code, the pinned requirements and the exported
+# bundle. Everything else -- raw scrapes, caches, logs, models other than the
+# one exported, the web app, .env files -- stays out.
+*
+!Dockerfile
+!pyproject.toml
+!README.md
+!src/
+!pipelines/__init__.py
+!pipelines/export_bundle.py
+!deploy/requirements.txt
+!deploy/bundle/
+**/__pycache__
+**/*.pyc

@@ -20,21 +20,46 @@ import hashlib
 import json
 import logging
 import threading
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, TypedDict, TypeVar
 
 import numpy as np
 import pandas as pd
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 
-from footballml import registry, store
+from footballml import monitoring, registry, store
 from footballml.achievement import club_histories, expected_points
-from footballml.api import advanced_routes
+from footballml.api import advanced_routes, player_routes, security
+from footballml.api.player_routes import (  # noqa: F401 - re-exported for callers and tests
+    _EA_KEEPER,
+    _EA_OUTFIELD,
+    _PLAYER_STATS,
+    _PLAYER_SUBS,
+    _STAT_PERCENTILES,
+    MIN_SEASON_SHARE,
+    SEASON_COVERAGE,
+    SORTABLE,
+    _default_season,
+    _name_matches,
+    _ordering,
+    _publishable_seasons,
+    _stand_in_source,
+    _stat_percentiles,
+    _team_rows,
+    _to_player,
+    elo_ranking,
+    league_strength,
+    player_history,
+    player_similarity,
+    players,
+    team_elo,
+    team_squad,
+    teams,
+)
 from footballml.api.schemas import (
     Accuracy,
     Achievement,
@@ -44,23 +69,17 @@ from footballml.api.schemas import (
     ClubAchievement,
     CompetitionAccuracy,
     Driver,
-    EloHistory,
-    EloPoint,
-    EloRankEntry,
-    EloRanking,
     GemsClaim,
     Health,
+    HealthCheck,
     HiddenGem,
     HiddenGems,
-    LeagueStrength,
     LikelyScore,
     LineValidity,
     MatchResult,
     MatchResultPage,
     ModelInfo,
     OnePlayerInsight,
-    PlayerPage,
-    PlayerRating,
     Prediction,
     PredictionFamily,
     PredictRequest,
@@ -68,12 +87,10 @@ from footballml.api.schemas import (
     RatingInsights,
     Retrodiction,
     SeasonProjection,
-    SimilarPlayer,
-    SimilarPlayers,
     TeamForm,
-    TeamStrength,
-    TeamStrengthPage,
 )
+from footballml.api.state import FIXTURE_CACHE_TTL, State, state  # noqa: F401 - re-exported
+from footballml.api.teamnames import canonical_team as _canonical_team
 from footballml.atomic import write_json
 from footballml.cells import as_float, as_int, as_timestamp
 from footballml.data import (
@@ -83,7 +100,6 @@ from footballml.data import (
     load_team_match_history,
     load_team_strength,
 )
-from footballml.entities import load_aliases
 from footballml.features.build import (
     LEAGUE_CODES,
     _next_season,
@@ -91,7 +107,6 @@ from footballml.features.build import (
     build_match_features,
     build_upcoming_features,
 )
-from footballml.features.elo import START as ELO_START
 from footballml.form import build_index, recent_form
 from footballml.ingest.european import SHOWN_COMPETITIONS
 from footballml.ingest.matchhistory import LEAGUES, current_season_label, fetch_fixtures
@@ -109,27 +124,18 @@ from footballml.models.evaluate import (
     calibration_table,
     evaluate,
     odds_implied_probs,
+    rps_per_match,
 )
 from footballml.models.match_model import OUTCOMES, TOP_SCORES, feature_columns
-from footballml.players.fallback import STAND_IN_SOURCES, duel_scores
+from footballml.players.fallback import duel_scores
 from footballml.players.gems import (
     INCOMPLETE_SEASONS,
     MIN_MINUTES,
     hidden_gems,
 )
-from footballml.players.similarity import (
-    SUB_RATINGS,
-    attribute_set,
-    similar_players,
-    values_for,
-)
-from footballml.players.team_strength import MIN_RATED_PLAYERS
 
 logger = logging.getLogger(__name__)
 
-#: Upcoming fixtures change at most a few times a day, and predicting them costs
-#: a feature build over the full history. Cache rather than recompute per request.
-FIXTURE_CACHE_TTL = timedelta(minutes=30)
 
 #: How often the warmer checks whether the fixture cache needs refilling.
 #:
@@ -182,99 +188,9 @@ PROB_COLUMNS = ["prob_home_win", "prob_draw", "prob_away_win"]
 _NumT = TypeVar("_NumT", int, float)
 
 
-@dataclass
-class State:
-    """Everything loaded once at startup and shared across requests."""
-
-    model: Any = None
-    metadata: registry.ModelMetadata | None = None
-    tmh: pd.DataFrame = field(default_factory=pd.DataFrame)
-    features: pd.DataFrame = field(default_factory=pd.DataFrame)
-    columns: list[str] = field(default_factory=list)
-    form_index: dict = field(default_factory=dict)
-    players: pd.DataFrame = field(default_factory=pd.DataFrame)
-    teams: pd.DataFrame = field(default_factory=pd.DataFrame)
-    #: The pre-season squad rating, from `pipelines.build_squad_strength`. A
-    #: second column beside `teams`, never a substitute: it is measurably worse
-    #: on all three validity correlations and exists because it covers the
-    #: season in progress, which the measured rating cannot until about half of
-    #: it has been played.
-    squads: pd.DataFrame = field(default_factory=pd.DataFrame)
-    backtest: pd.DataFrame = field(default_factory=pd.DataFrame)
-
-    #: Each played match's own xG, keyed `(date, home, away)`.
-    #:
-    #: A dict rather than columns on `state.features`, and that is the whole
-    #: point. `feature_columns` is a *denylist* -- "every numeric column that is
-    #: not an identifier or target" -- so a `match_xg_home` column there becomes
-    #: a model input on the next build. Its own docstring records the last time
-    #: this happened: "the moment the API joined them for display, every odds
-    #: column silently became a model feature." Same-match xG is a far more
-    #: plausible-looking feature than a bookmaker price, so it never goes near
-    #: that frame.
-    match_xg: dict[tuple, tuple[float, float]] = field(default_factory=dict)
-
-    #: The newest match date in `match_xg`, so `/health` can report how far the
-    #: shot data reaches without walking the dict on every request.
-    xg_through: date | None = None
-
-    #: Every played match scored against its own chances, newest first. The
-    #: same retrodiction a match card shows, computed once so the "against the
-    #: run of play" board does not re-run 22,000 Dixon-Coles matrices per
-    #: request. 60ms to build; it is derived from `match_xg`, which is why it
-    #: is rebuilt beside it.
-    retrodicted: pd.DataFrame = field(default_factory=pd.DataFrame)
-
-    #: When the walk-forward run was evaluated, and whether the files it read
-    #: have changed since. `None` for both means no provenance was recorded --
-    #: reported as unknown rather than quietly as fresh.
-    backtest_evaluated_at: str | None = None
-    backtest_stale: bool | None = None
-    #: Squad strength for the model's features -- distinct from `teams`, which is
-    #: the same file presented for display. Every feature build must pass it, or
-    #: the artifact's expected columns cannot be produced.
-    strength: pd.DataFrame = field(default_factory=pd.DataFrame)
-    projection: pd.DataFrame = field(default_factory=pd.DataFrame)
-    #: Scored European ties, from `pipelines.validate_european`. These cannot be
-    #: produced on demand like domestic ones: `state.features` is built from the
-    #: domestic match history, which deliberately excludes European results so
-    #: they never reach a rolling window or the Elo walk as history.
-    european: pd.DataFrame = field(default_factory=pd.DataFrame)
-    #: Per-league goal-rate offsets for cross-league pairings. Empty until
-    #: `pipelines.fit_league_adjustment` runs, and empty means every gap is
-    #: zero, i.e. the correction is the identity.
-    league_offsets: dict[str, float] = field(default_factory=dict)
-
-    #: True when the loaded correction cannot be trusted for the serving model
-    #: -- fitted against a different one, or carrying no stamp at all. Surfaced
-    #: by `/health` rather than only logged, because a log line nobody reads is
-    #: how the European results went four weeks stale unnoticed.
-    league_offsets_stale: bool = False
-    # Scored predictions, not raw fixtures. Rebuilding features over the full
-    # history costs ~6.5s, which is far too slow to repeat per request when the
-    # answer only changes when the fixture list does.
-    _upcoming: list[Prediction] | None = None
-    _upcoming_at: datetime | None = None
-    #: Cached on first request, not at load: it aggregates 24,000 player-seasons
-    #: twice and nothing on the site needs it until somebody opens Discover.
-    _rating_insights: RatingInsights | None = None
-    #: The hidden-gems board and the claim behind it, cached together so a
-    #: reader filtering by role does not recompute the statistic that
-    #: justifies the board.
-    _gems: tuple[pd.DataFrame, dict] | None = None
-    #: The fitted achievement rows and every club's run, cached together:
-    #: the sparklines are the same fit the board is read off, so computing
-    #: them twice could only make them disagree.
-    _achievement: tuple[pd.DataFrame, dict] | None = None
-
-    @property
-    def upcoming_is_stale(self) -> bool:
-        if self._upcoming is None or self._upcoming_at is None:
-            return True
-        return datetime.now(UTC) - self._upcoming_at > FIXTURE_CACHE_TTL
-
-
-state = State()
+# `State` and the `state` singleton live in `footballml.api.state`, shared with
+# the router modules; re-exported here because the tests and pipelines reach
+# them through this module.
 
 
 class IncompatibleModelError(RuntimeError):
@@ -497,6 +413,12 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     """
     _load_state(startup=True)
     _load_board()
+    if security.settings.public:
+        # Serve-only: the board was scored at home and shipped with the data.
+        # No scraping from a datacenter address, and nothing to warm.
+        logger.info("Public mode: serving the shipped fixture board; no warmer")
+        yield
+        return
     stop = threading.Event()
     warmer = threading.Thread(
         target=_warm_upcoming, args=(stop,), name="fixture-warmer", daemon=True
@@ -520,15 +442,17 @@ app = FastAPI(
 )
 
 app.include_router(advanced_routes.router)
+app.include_router(player_routes.router)
 
 # The frontend is served from a different origin in development and from a CDN
-# in production, so browser requests are cross-origin either way.
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["GET", "POST"],
-    allow_headers=["*"],
-)
+# in production, so browser requests are cross-origin either way. The allowed
+# origins are configured, never a wildcard: see `footballml.api.security`.
+#
+# Added after the hardening middleware so it runs *outside* it: a preflight is
+# answered before the rate limiter sees it, and a 429 still carries the CORS
+# headers the browser needs to read it.
+app.add_middleware(security.HardeningMiddleware)
+app.add_middleware(CORSMiddleware, **security.settings.cors_kwargs())
 
 
 def _require_model() -> tuple[Any, registry.ModelMetadata]:
@@ -931,7 +855,7 @@ def projections(league: str = Query(..., description="Division code, e.g. E0")) 
     )
 
 
-@app.post("/admin/reload")
+@app.post("/admin/reload", dependencies=[Depends(security.require_admin)])
 def reload_state() -> dict[str, object]:
     """Re-read the data files and model artifact without restarting.
 
@@ -940,11 +864,11 @@ def reload_state() -> dict[str, object]:
     server kept serving the previous week's, which is the staleness the job
     exists to remove.
 
-    Not authenticated, deliberately: uvicorn binds 127.0.0.1, so this is
-    reachable only from this machine. It reads local files and mutates nothing
-    on disk. If the API is ever exposed beyond localhost, this needs a guard --
-    the permissive CORS policy above does *not* make it remotely reachable, but
-    a future bind to 0.0.0.0 would.
+    Guarded by `security.require_admin`: loopback callers only on a home
+    install, a bearer token when one is configured, and refused outright on a
+    public deployment without one. The guard is on the request, not on the
+    bind address, because behind a reverse proxy every request arrives from
+    loopback.
     """
     try:
         loaded = _load_state()
@@ -975,6 +899,11 @@ def reload_state() -> dict[str, object]:
 @app.get("/health", response_model=Health)
 def health() -> Health:
     _, meta = _require_model()
+    try:
+        checks = _monitoring_checks()
+    except Exception:  # noqa: BLE001 - monitoring must never take /health down
+        logger.exception("Monitoring checks failed")
+        checks = [monitoring.Check("monitoring", monitoring.WARN, "the checks failed to run")]
     return Health(
         status="ok",
         model_version=meta.version,
@@ -982,6 +911,45 @@ def health() -> Health:
         n_train=meta.n_train,
         league_adjustment_stale=state.league_offsets_stale,
         xg_through=state.xg_through,
+        overall=monitoring.worst(checks),
+        checks=[HealthCheck(name=c.name, status=c.status, detail=c.detail) for c in checks],
+    )
+
+
+def _monitoring_checks() -> list[monitoring.Check]:
+    """The `footballml.monitoring` checks over what this process is serving.
+
+    Defensive about shape throughout: `/health` is what a load balancer and the
+    site's status badge read, and a monitoring bug must never take it down.
+    A table missing the columns a check needs simply gives that check nothing.
+    """
+    _, meta = _require_model()
+    results_through = None
+    tmh = state.tmh
+    if {"Date", "GoalsFor"}.issubset(tmh.columns):
+        played = tmh.loc[tmh["GoalsFor"].notna(), "Date"]
+        if not played.empty:
+            results_through = pd.Timestamp(played.max()).date()
+
+    backtest_rps = None
+    cols = ["prob_H", "prob_D", "prob_A"]
+    if {"FTR", *cols}.issubset(state.backtest.columns) and not state.backtest.empty:
+        probs = state.backtest[cols].to_numpy(dtype="float64")
+        backtest_rps = float(rps_per_match(state.backtest["FTR"], probs).mean())
+
+    try:
+        settled = store.settled()
+    except (OSError, ValueError, KeyError):
+        settled = pd.DataFrame()
+
+    return monitoring.run_checks(
+        today=datetime.now(UTC).date(),
+        results_through=results_through,
+        xg_through=state.xg_through,
+        trained_through=pd.Timestamp(meta.trained_through).date(),
+        settled=settled,
+        backtest_rps=backtest_rps,
+        backtest_stale=state.backtest_stale,
     )
 
 
@@ -1441,6 +1409,12 @@ def _refresh_upcoming() -> None:
     was waiting has nothing left to do.
     """
     if not state.upcoming_is_stale:
+        return
+    if security.settings.public:
+        # Never scrape on a public deployment. A missing board is a deploy
+        # mistake, reported as such rather than papered over by a fetch.
+        if state._upcoming is None:
+            raise RuntimeError("no fixture board was shipped with this deployment")
         return
     with _upcoming_lock:
         if not state.upcoming_is_stale:
@@ -1906,28 +1880,6 @@ def _european_matches(competition: str | None, limit: int, offset: int) -> list[
     return _to_predictions(frame)
 
 
-def _canonical_team(name: str, known: set[str]) -> str:
-    """Accept a team by any name the project knows it under.
-
-    `/predict` is the one endpoint callers hand a team name to, and the obvious
-    place to get it from is `/teams` -- which serves the ratings table, spelled
-    the way Understat does ("Manchester City"). The match history is spelled the
-    way football-data does ("Man City"), so the two do not meet and every such
-    request 404'd. `config/team_aliases.yaml` is where naming is reconciled, so
-    resolve through it rather than asking callers to know which spelling wins.
-    """
-    if name in known:
-        return name
-    for source in ("understat", "fbref"):
-        try:
-            resolved = load_aliases(source).get(name)
-        except FileNotFoundError:  # pragma: no cover - config ships with the repo
-            continue
-        if resolved in known:
-            return resolved
-    raise HTTPException(404, f"Unknown team {name!r}")
-
-
 @app.post("/predict", response_model=Prediction)
 def predict(request: PredictRequest) -> Prediction:
     """Predict any pairing, using each side's form as of today.
@@ -2062,755 +2014,6 @@ def accuracy(league: str | None = Query(None)) -> Accuracy:
 
     result.rps_market = _market_rps(rows, "actual_result")
     return result
-
-
-#: Sub-rating and stat columns surfaced by the player endpoints.
-_PLAYER_SUBS = (
-    "finishing",
-    "creation",
-    "involvement",
-    "volume",
-    "defending",
-    "team_defence",
-    "defensive_work",
-    "shot_stopping",
-    "reliability",
-    "workload",
-    "penalties",
-    # Not part of any rating. See `footballml.players.fallback.duel_scores`.
-    "duels",
-)
-_PLAYER_STATS = (
-    "goals",
-    "assists",
-    "np_xg",
-    "xa",
-    "key_passes_per90",
-    "interceptions_per90",
-    "tackles_won_per90",
-    "save_pct",
-    "goals_against_per90",
-)
-
-#: EA's attributes, without the `fifa_` prefix the CSV carries.
-_EA_OUTFIELD = ("pace", "shooting", "passing", "dribbling", "defending", "physical")
-_EA_KEEPER = ("gk_diving", "gk_handling", "gk_kicking", "gk_positioning", "gk_reflexes")
-
-#: Per-90 rates worth ranking a player on, and what to call them.
-#:
-#: Rates, not totals: a substitute with four goals in 600 minutes and a starter
-#: with four in 3,000 are not the same player, and a percentile over totals
-#: would say they were. `goals_against_per90` is inverted at the point of use --
-#: conceding fewer is better, and a raw percentile would rank the worst keeper
-#: first.
-_STAT_PERCENTILES = {
-    "np_goals_per90": "Non-penalty goals",
-    "np_xg_per90": "Non-penalty xG",
-    "assists_per90": "Assists",
-    "xa_per90": "Expected assists",
-    "key_passes_per90": "Key passes",
-    "shots_per90": "Shots",
-    "xg_buildup_per90": "Build-up involvement",
-    "interceptions_per90": "Interceptions",
-    "tackles_won_per90": "Tackles won",
-    "save_pct": "Save percentage",
-}
-
-
-def _stat_percentiles(row: pd.Series) -> dict[str, float]:
-    """Rank this player's raw output against his own position and season.
-
-    The sub-ratings already do this and then blend several metrics together
-    under a weight from the config. This is the step before that blend: one
-    number, one rank, so a reader can see that 0.68 non-penalty xG per 90 is not
-    merely a figure but the 96th percentile among that season's wingers.
-
-    Ranked within `(role, Season)` for the same reason everything else here is:
-    a centre back's tackle rate against other centre backs, never against the
-    whole league.
-    """
-    pool = state.players
-    if pool.empty or pd.isna(row.get("role")):
-        return {}
-    peers = pool[(pool["role"] == row["role"]) & (pool["Season"] == row["Season"])]
-    if len(peers) < 20:  # too thin for a percentile to mean anything
-        return {}
-
-    out: dict[str, float] = {}
-    for column, label in _STAT_PERCENTILES.items():
-        if column not in peers.columns or pd.isna(row.get(column)):
-            continue
-        values = peers[column].dropna()
-        if len(values) < 20:
-            continue
-        rank = float((values < row[column]).mean())
-        # Conceding fewer is better, so the raw rank would put the worst
-        # goalkeeper top.
-        if column == "goals_against_per90":
-            rank = 1.0 - rank
-        out[label] = round(rank * 100, 1)
-    return out
-
-
-def _to_player(row: pd.Series, percentiles: dict[str, float] | None = None) -> PlayerRating:
-    """Convert one rating row into an API response."""
-
-    def num(column: str, cast: Callable[[Any], _NumT]) -> _NumT | None:
-        """Cast a stored value for display, rounding rather than truncating.
-
-        `int` truncates, which published a `fifa_on_our_scale` of 51.99 as 51
-        -- and then the player panel's own gap came out a point wider than the
-        hidden-gems board, which computes it from the stored floats. One
-        quantity, two numbers, and nothing on either page to explain it.
-        """
-        value = row.get(column)
-        if pd.isna(value):
-            return None
-        return cast(round(float(value)) if cast is int else value)
-
-    # The sub-rating and per-90 fields are named from `_PLAYER_SUBS` and
-    # `_PLAYER_STATS` rather than written out, so nothing can line them up with
-    # the model's own fields; `Any` says that rather than implying a check.
-    computed: dict[str, Any] = {
-        **{f"sub_{name}": num(f"sub_{name}", int) for name in _PLAYER_SUBS},
-        **{
-            stat: num(stat, int if stat in {"goals", "assists"} else float)
-            for stat in _PLAYER_STATS
-        },
-    }
-
-    return PlayerRating(
-        player=str(row["Player"]),
-        team=str(row["Team"]),
-        league=str(row["League"]),
-        season=str(row["Season"]),
-        # `listed_position` is EA's reading of *this* edition and is what a
-        # reader should see; `role` is the same thing stabilised across a
-        # career for use as the rating-pool key, which is why it can disagree
-        # (see `attach_fifa`: Kimmich is a `DM` listed and an `FB` settled).
-        # `position_group` is the coarse Understat fallback behind both.
-        position=str(
-            row.get("listed_position") or row.get("role") or row.get("position_group") or "?"
-        ),
-        minutes=int(row["minutes"]),
-        rating=num("rating", int),
-        rated=bool(row.get("rated", False)),
-        unrated_reason=(None if pd.isna(row.get("unrated_reason")) else str(row["unrated_reason"])),
-        # Files built before the column existed carry only Understat rows.
-        source=row["source"] if row.get("source") in STAND_IN_SOURCES else "understat",
-        fifa_overall=num("fifa_overall", int),
-        performance_rating=num("performance_rating", int),
-        fifa_on_our_scale=num("fifa_on_our_scale", int),
-        measured_share=num("measured_share", float),
-        fifa_weight_used=num("fifa_weight_used", float),
-        fifa_attributes={
-            name: float(row[f"fifa_{name}"])
-            for name in (_EA_KEEPER if row.get("role") == "GK" else _EA_OUTFIELD)
-            if f"fifa_{name}" in row.index and pd.notna(row.get(f"fifa_{name}"))
-        },
-        stat_percentiles=percentiles or {},
-        **computed,
-    )
-
-
-#: A season needs this share of a typical season's rated players before it is
-#: shown by default.
-#:
-#: Ratings need a minutes threshold, so a season in progress fills up slowly.
-#: Five matchweeks into 2026/27 only 181 players qualified against ~1,980 in a
-#: full season -- and because the default was simply the latest season with any
-#: ratings, the page silently switched to those 181 and searching for anyone
-#: else returned nothing. The same reasoning as `MIN_RATED_PLAYERS` for teams.
-#: Columns the player table may be sorted by.
-#:
-#: An allowlist rather than "any column that exists": the sort silently did
-#: nothing for an unrecognised name, so a typo or a renamed column returned
-#: whatever order the file happened to be in, looking every bit as deliberate
-#: as a real sort.
-#:
-#: The sub-ratings are here even though they are position-dependent -- a
-#: forward has no `sub_defending` -- because sorting by one is meaningful once
-#: the caller has filtered to a position, which is exactly what the page does.
-SORTABLE: frozenset[str] = frozenset(
-    {
-        "rating",
-        "minutes",
-        "fifa_overall",
-        "performance_rating",
-        "position_group",
-        "role",
-        "Player",
-        "Team",
-        "League",
-        "Season",
-        "goals",
-        "assists",
-        "np_xg",
-        "xa",
-        *(f"sub_{name}" for name in _PLAYER_SUBS),
-    }
-)
-
-MIN_SEASON_SHARE = 0.5
-
-
-def _default_season(rows: pd.DataFrame) -> str:
-    """Newest season with enough rated players to represent a league."""
-    counts = rows.groupby("Season").size()
-    if counts.empty:
-        return ""
-    full = float(counts.max()) * MIN_SEASON_SHARE
-    eligible = counts[counts.astype(float) >= full]
-    return str((eligible if not eligible.empty else counts).index.max())
-
-
-@app.get("/players", response_model=PlayerPage)
-def players(
-    league: str | None = Query(None, description="Division code, e.g. E0"),
-    position: str | None = Query(None, description="GK, D, M or F"),
-    season: str | None = Query(None, description="Defaults to the latest rated season"),
-    search: str | None = Query(None, description="Case-insensitive name match"),
-    min_rating: int = Query(0, ge=0, le=99),
-    sort: str = Query("rating"),
-    descending: bool = Query(True),
-    limit: int = Query(100, le=500),
-    offset: int = Query(0, ge=0),
-) -> PlayerPage:
-    """The rated player database, filtered and sorted."""
-    if state.players.empty:
-        raise HTTPException(
-            404, "No player ratings loaded. Run `python -m pipelines.build_players`."
-        )
-
-    rows = state.players[state.players["rated"]]
-    # Resolve it rather than just applying it: when the caller passes nothing,
-    # the page still has to say which season it ended up showing.
-    shown = str(season or _default_season(rows))
-    rows = rows[rows["Season"].astype(str) == shown]
-    # Judged on the whole season, before the filters: an empty search result
-    # does not make the season less provisional.
-    stand_in = (
-        rows[rows["source"].isin(STAND_IN_SOURCES)] if "source" in rows.columns else rows.head(0)
-    )
-    provisional = not stand_in.empty
-    best = None
-    if provisional:
-        best = "bzzoiro" if (stand_in["source"] == "bzzoiro").any() else "fbref"
-    ea_weight = None
-    if provisional and "fifa_weight_used" in stand_in.columns:
-        median = stand_in["fifa_weight_used"].median()
-        ea_weight = None if pd.isna(median) else round(float(median), 2)
-
-    if league:
-        rows = rows[rows["League"] == league]
-    if position:
-        rows = rows[rows["role"] == position]
-    if search:
-        rows = rows[rows["Player"].str.contains(search, case=False, na=False)]
-    if min_rating:
-        rows = rows[rows["rating"] >= min_rating]
-
-    if sort not in SORTABLE:
-        raise HTTPException(
-            400,
-            f"Cannot sort by {sort!r}. A silently ignored sort returns rows in "
-            f"an arbitrary order that looks deliberate. Sortable: "
-            f"{', '.join(sorted(SORTABLE))}",
-        )
-    if sort in rows.columns:
-        # Explicit tie-breakers, and a stable sort under them.
-        #
-        # Hundreds of players share a rating, and `sort_values` defaults to
-        # quicksort, which is not stable -- so the order *within* a rating was
-        # whatever the partitioning happened to produce, and changing the
-        # minutes filter reshuffled players the filter had not touched. It
-        # looked like the filter was reordering the table, which it was, just
-        # not deliberately.
-        #
-        # Minutes then name is a real ordering rather than a tidier accident:
-        # among equally rated players the one who played more is the more
-        # established answer, and the name settles the rest. Both are present
-        # for every row, so the result does not depend on the file's order.
-        tie_breaks = [c for c in ("minutes", "Player") if c in rows.columns and c != sort]
-        rows = rows.sort_values(
-            [sort, *tie_breaks],
-            ascending=[not descending, *(c != "Player" for c in tie_breaks)],
-            na_position="last",
-            kind="stable",
-        )
-
-    return PlayerPage(
-        total=len(rows),
-        players=[_to_player(r) for _, r in rows.iloc[offset : offset + limit].iterrows()],
-        seasons=sorted({str(s) for s in state.players["Season"].dropna().unique()}, reverse=True),
-        season=shown,
-        provisional=provisional,
-        provisional_ea_weight=ea_weight,
-        provisional_source=best,
-    )
-
-
-@app.get("/players/{name}", response_model=list[PlayerRating])
-def player_history(name: str) -> list[PlayerRating]:
-    """Every rated season for one player, newest first."""
-    if state.players.empty:
-        raise HTTPException(404, "No player ratings loaded")
-
-    rows = state.players[state.players["Player"].str.lower() == name.lower()]
-    if rows.empty:
-        raise HTTPException(404, f"Unknown player {name!r}")
-
-    rows = rows.sort_values("Season", ascending=False)
-    return [_to_player(r, percentiles=_stat_percentiles(r)) for _, r in rows.iterrows()]
-
-
-@app.get("/players/{name}/similar", response_model=SimilarPlayers)
-def player_similarity(
-    name: str,
-    season: str | None = Query(None, description="Defaults to the player's latest"),
-    limit: int = Query(10, ge=1, le=50),
-    same_role: bool = Query(True, description="False widens the search, EA axis only"),
-) -> SimilarPlayers:
-    """Players who most resemble this one, on EA's attributes and on ours.
-
-    The two scores answer different questions and are returned separately. EA's
-    attributes share a scale across outfield positions, so they survive a
-    cross-position search; our sub-ratings are percentiles *within* a position,
-    so widening the search drops that axis rather than comparing ranks drawn
-    from different populations.
-    """
-    if state.players.empty:
-        raise HTTPException(404, "No player ratings loaded")
-
-    rated = state.players[state.players["rated"]]
-
-    # Default to the same season the player database shows, not simply the
-    # player's newest. A season five matchweeks old has a handful of qualifying
-    # players, so anchoring there would compare a 450-minute Alisson against a
-    # near-empty pool while a team-mate absent from it got a full season.
-    if season is None:
-        default = _default_season(rated)
-        if (rated["Player"].str.lower() == name.lower()).any():
-            has_default = rated[
-                (rated["Player"].str.lower() == name.lower())
-                & (rated["Season"].astype(str) == default)
-            ]
-            season = default if not has_default.empty else None
-
-    try:
-        subject, matches = similar_players(rated, name, season, limit, same_role)
-    except LookupError as exc:
-        raise HTTPException(404, str(exc)) from exc
-
-    return SimilarPlayers(
-        player=_to_player(subject),
-        attribute_names=list(attribute_set(str(subject["role"]))),
-        player_attributes=values_for(
-            subject, [f"fifa_{a}" for a in attribute_set(str(subject["role"]))]
-        ),
-        player_sub_ratings=values_for(subject, list(SUB_RATINGS)),
-        same_role=same_role,
-        results=[
-            SimilarPlayer(
-                player=m.player,
-                team=m.team,
-                league=m.league,
-                season=m.season,
-                position=m.role,
-                rating=m.rating,
-                minutes=m.minutes,
-                fifa_similarity=m.fifa_similarity,
-                percentile_similarity=m.percentile_similarity,
-                combined=m.combined,
-                attributes=m.attributes,
-                sub_ratings=m.sub_ratings,
-            )
-            for m in matches
-        ],
-    )
-
-
-#: How much of a normal season a season needs before it is offered as a choice.
-#:
-#: A club gets a rating only once eleven of its players clear the minutes
-#: threshold (`MIN_RATED_PLAYERS`), so a season in progress fills up gradually:
-#: completed seasons here hold 96-98 clubs, and 2026/27 held **5** nine
-#: matchweeks in. Offering that as the newest season -- and defaulting to it --
-#: meant the Team Strength page showed five clubs and two leagues, and the
-#: What-If tab would pair only those five.
-#:
-#: Three quarters is high enough that the page is representative and low enough
-#: that it opens a few weeks into a season rather than in May. It is a share of
-#: a *typical* season rather than a fixed count, so promotion, relegation or a
-#: sixth league do not quietly move the bar.
-SEASON_COVERAGE = 0.75
-
-
-def _publishable_seasons(teams: pd.DataFrame) -> list[str]:
-    """Seasons complete enough to offer, newest first.
-
-    The season in progress is excluded from its own yardstick -- otherwise a
-    season with five clubs would be measured against five clubs and always
-    qualify.
-    """
-    if teams.empty or "Season" not in teams.columns:
-        return []
-    counts = teams.groupby(teams["Season"].astype(str)).size()
-    if counts.empty:
-        return []
-    settled = counts.drop(index=counts.index.max()) if len(counts) > 1 else counts
-    yardstick = float(settled.median())
-    return [
-        s for s in sorted(counts.index, reverse=True) if counts[s] >= SEASON_COVERAGE * yardstick
-    ]
-
-
-def _team_rows(season: str | None) -> pd.DataFrame:
-    """Both ratings for one season, outer-joined on the club.
-
-    An outer join rather than a left one, because the two ratings cover
-    different clubs on purpose. The measured rating has no row for a club with
-    fewer than eleven players past the minutes gate -- 78 of 96 clubs five
-    weeks into a season -- and the pre-season rating has none for a club EA's
-    edition does not carry.
-    """
-    keys = ["League", "Season", "Team"]
-    measured = state.teams
-    if not measured.empty:
-        measured = measured[measured["Season"].astype(str) == str(season)]
-    pre = state.squads
-    if not pre.empty:
-        pre = pre[pre["Season"].astype(str) == str(season)]
-        pre = pre.rename(
-            columns={"n_from_history": "squad_from_history", "n_players": "squad_n_players"}
-        )
-        pre = pre.drop(columns=["ea_label"], errors="ignore")
-
-    if measured.empty:
-        return pre.rename(columns={"squad_n_players": "n_players"})
-    if pre.empty:
-        return measured
-    joined = measured.merge(pre, on=keys, how="outer")
-    if "squad_n_players" in joined.columns:
-        # `n_players` describes whichever rating the row is showing, so a club
-        # with no measured rating reports the fifteen behind its pre-season one
-        # rather than a zero that reads as "no players".
-        joined["n_players"] = joined["n_players"].fillna(joined["squad_n_players"])
-        joined = joined.drop(columns=["squad_n_players"])
-    return joined
-
-
-def _ordering(rows: pd.DataFrame) -> str:
-    """Which rating orders the table: the measured one unless it is too thin.
-
-    Reuses :data:`SEASON_COVERAGE` rather than inventing a second threshold.
-    Below it the measured column exists for a handful of clubs and ordering by
-    it would bury the rest of the league in arrival order, so the pre-season
-    column orders instead -- and the page is told, because a table ordered by
-    a projection and presented as a measurement is the one failure here that
-    a reader could not detect.
-    """
-    if "strength_overall" not in rows.columns or rows.empty:
-        return "pre-season"
-    share = float(rows["strength_overall"].notna().mean())
-    return "measured" if share >= SEASON_COVERAGE else "pre-season"
-
-
-def _stand_in_source(players: pd.DataFrame, season: str | None) -> str | None:
-    """The best stand-in behind a season's player ratings, or ``None``.
-
-    Team ratings carry no source of their own: they are provisional exactly when
-    the players they are built from are. See `footballml.players.fallback`.
-    """
-    if season is None or players.empty or "source" not in players.columns:
-        return None
-    now = players[players["Season"].astype(str) == str(season)]
-    found = set(now["source"].dropna()) & set(STAND_IN_SOURCES)
-    if not found:
-        return None
-    return "bzzoiro" if "bzzoiro" in found else "fbref"
-
-
-@app.get("/teams", response_model=TeamStrengthPage)
-def teams(
-    league: str | None = Query(None, description="Division code, e.g. E0"),
-    season: str | None = Query(None, description="Defaults to the latest available"),
-    limit: int = Query(100, le=200),
-) -> TeamStrengthPage:
-    """Team ratings built from player ratings, strongest first."""
-    if state.teams.empty and state.squads.empty:
-        raise HTTPException(404, "No team ratings loaded. Run `python -m pipelines.build_players`.")
-
-    # Over both ratings: the season in progress is publishable on the
-    # pre-season column alone, which is the case that column exists for.
-    offered = (
-        state.teams
-        if state.squads.empty
-        else pd.concat(
-            [state.teams[["League", "Season", "Team"]], state.squads[["League", "Season", "Team"]]]
-        ).drop_duplicates()
-    )
-    seasons = _publishable_seasons(offered)
-    # An explicit `season=` is still honoured, including one held back below:
-    # the rows are real, they are only too thin to put in front of someone who
-    # did not ask for them.
-    shown = season or (seasons[0] if seasons else None)
-    rows = _team_rows(shown)
-    if league and not rows.empty:
-        rows = rows[rows["League"] == league]
-
-    ordered_by = _ordering(rows)
-    sort_on = "strength_overall" if ordered_by == "measured" else "squad_overall"
-    if sort_on in rows.columns:
-        rows = rows.sort_values(sort_on, ascending=False, na_position="last")
-    rows = rows.head(limit)
-
-    def num(row: pd.Series, column: str) -> float | None:
-        value = row.get(column)
-        return None if value is None or pd.isna(value) else round(float(value), 1)
-
-    def count(row: pd.Series, column: str) -> int | None:
-        value = row.get(column)
-        return None if value is None or pd.isna(value) else int(value)
-
-    stand_in = _stand_in_source(state.players, shown)
-
-    return TeamStrengthPage(
-        provisional=stand_in is not None,
-        provisional_source=stand_in,
-        teams=[
-            TeamStrength(
-                team=str(r["Team"]),
-                league=str(r["League"]),
-                season=str(r["Season"]),
-                method=str(r.get("method") if isinstance(r.get("method"), str) else "best_n"),
-                n_players=count(r, "n_players") or 0,
-                strength_overall=num(r, "strength_overall"),
-                strength_goalkeeper=num(r, "strength_goalkeeper"),
-                strength_defence=num(r, "strength_defence"),
-                strength_midfield=num(r, "strength_midfield"),
-                strength_attack=num(r, "strength_attack"),
-                squad_overall=num(r, "squad_overall"),
-                squad_goalkeeper=num(r, "squad_goalkeeper"),
-                squad_defence=num(r, "squad_defence"),
-                squad_midfield=num(r, "squad_midfield"),
-                squad_attack=num(r, "squad_attack"),
-                squad_from_history=count(r, "squad_from_history"),
-            )
-            for _, r in rows.iterrows()
-        ],
-        seasons=seasons,
-        season=str(shown) if shown is not None else None,
-        ordered_by=ordered_by,
-    )
-
-
-@app.get("/leagues/strength", response_model=list[LeagueStrength])
-def league_strength(
-    season: str | None = Query(None, description="Defaults to the latest available"),
-) -> list[LeagueStrength]:
-    """How the five leagues compare, averaged over each one's squad ratings.
-
-    Context for a cross-league question: `/predict` will happily score Real
-    Madrid against Man City, but the model has never seen the two divisions
-    meet, so the honest framing is "here is how far apart these leagues are on
-    our own ratings" rather than a fixture forecast.
-
-    The comparison is meaningful because a rating is not league-relative -- see
-    `LeagueStrength` -- with one caveat worth stating: the performance half is
-    built from per-90 output, which is easier to accumulate against weaker
-    opponents. That flatters the weaker leagues, so if anything the real gaps
-    are wider than these.
-    """
-    if state.teams.empty:
-        raise HTTPException(404, "No team ratings loaded. Run `python -m pipelines.build_players`.")
-
-    rows = state.teams
-    # The same coverage floor `/teams` applies, and for a sharper reason: a
-    # league average over a season in progress is taken across whichever clubs
-    # happen to be rated yet. Nine matchweeks into 2026/27 that was Ligue 1
-    # from one club and LaLiga from four, published as "average squad rating"
-    # beside a note about how the leagues compare.
-    publishable = _publishable_seasons(state.teams)
-    default = publishable[0] if publishable else rows["Season"].max()
-    rows = rows[rows["Season"].astype(str) == str(season or default)]
-    rows = rows[rows["strength_overall"].notna()]
-    if rows.empty:
-        raise HTTPException(404, f"No team ratings for season {season!r}")
-
-    out: list[LeagueStrength] = []
-    for league, block in rows.groupby("League"):
-        # `.loc[idxmax()]` would read better, but `idxmax` answers a bare
-        # `Hashable` and `.loc` will not take one. A mask picks out the same row
-        # -- the first one at the extreme -- without the detour through a label.
-        strength = block["strength_overall"]
-        strongest = block[strength == strength.max()].iloc[0]
-        weakest = block[strength == strength.min()].iloc[0]
-        out.append(
-            LeagueStrength(
-                league=str(league),
-                season=str(block["Season"].iloc[0]),
-                n_teams=len(block),
-                mean_strength=round(float(block["strength_overall"].mean()), 1),
-                median_strength=round(float(block["strength_overall"].median()), 1),
-                # Population sd, not sample: these are all the clubs in the
-                # league, not a sample drawn from a larger set.
-                spread=round(float(block["strength_overall"].std(ddof=0)), 1),
-                strongest_team=str(strongest["Team"]),
-                strongest_strength=round(float(strongest["strength_overall"]), 1),
-                weakest_team=str(weakest["Team"]),
-                weakest_strength=round(float(weakest["strength_overall"]), 1),
-            )
-        )
-    return sorted(out, key=lambda x: x.mean_strength, reverse=True)
-
-
-@app.get("/elo", response_model=EloRanking)
-def elo_ranking(limit: int = Query(15, ge=1, le=50)) -> EloRanking:
-    """Who Elo rates highest now, and who it has ever rated highest.
-
-    The Team Strength tab publishes a *squad* rating: how good the players are,
-    computed once a season from minutes and performance. This is the other
-    number, and the two disagree often enough that showing one without the other
-    is misleading. Elo knows nothing about who is in the squad -- it moves only
-    when a result disagrees with what the rating expected, so it carries form,
-    European nights and a decade of accumulated standing, and it updates every
-    match rather than every August.
-
-    Both lists are built from the same pre-match ratings the model was given, so
-    a "current" rating is the one the side carried *into* its most recent
-    fixture and has not seen that result. See `EloRanking`.
-    """
-    features = state.features
-    if features.empty:
-        raise HTTPException(503, "Feature table not loaded")
-
-    # One row per (team, match) from both sides, carrying the pre-match rating.
-    frames = []
-    for side in ("Home", "Away"):
-        col = f"{side.lower()}_elo"
-        if col not in features.columns:
-            continue
-        frames.append(
-            features[[f"{side}Team", col, "Date", "Season", "League"]]
-            .rename(columns={f"{side}Team": "team", col: "elo"})
-            .dropna(subset=["elo"])
-        )
-    if not frames:
-        raise HTTPException(503, "No Elo columns in the feature table")
-
-    long = pd.concat(frames, ignore_index=True)
-    long["Date"] = pd.to_datetime(long["Date"])
-
-    def entries(rows: pd.DataFrame) -> list[EloRankEntry]:
-        return [
-            EloRankEntry(
-                team=str(r["team"]),
-                league=str(r.get("League", "")),
-                elo=round(float(r["elo"]), 1),
-                season=str(r.get("Season", "")),
-                date=str(pd.Timestamp(r["Date"]).date()),
-            )
-            for _, r in rows.iterrows()
-        ]
-
-    latest = long.sort_values("Date").groupby("team", as_index=False).last()
-    best = long.sort_values("elo").groupby("team", as_index=False).last()
-
-    return EloRanking(
-        current=entries(latest.nlargest(limit, "elo")),
-        peak=entries(best.nlargest(limit, "elo")),
-        start=ELO_START,
-    )
-
-
-@app.get("/teams/{name}/elo", response_model=EloHistory)
-def team_elo(name: str, seasons: int = Query(3, ge=1, le=12)) -> EloHistory:
-    """How a team's Elo rating has moved, match by match.
-
-    The only rating in the project that moves *within* a season. Player ratings
-    and squad strength are whole-season numbers, fixed from one August to the
-    next, so a chart of either would be a staircase with one step a year. Elo
-    updates on every result, which is what makes a trend line honest here.
-
-    Each point is the rating the side carried *into* that match, which is the
-    same number the model was given -- never one that has seen its own result.
-    """
-    features = state.features
-    if features.empty:
-        raise HTTPException(503, "Feature table not loaded")
-
-    # The caller is the team-strength panel, which spells clubs the way the
-    # ratings table does ("Paris Saint Germain"). The feature table is spelled
-    # the way football-data does ("Paris SG"), so 44 of the 168 rated clubs --
-    # Manchester City, Dortmund and Atletico among them -- never matched here
-    # and the chart silently vanished for a quarter of the site. Same mismatch
-    # `_canonical_team` was written for on `/predict`.
-    name = _canonical_team(name, set(features["HomeTeam"].dropna().unique()))
-
-    home = features["HomeTeam"] == name
-    away = features["AwayTeam"] == name
-    if not (home | away).any():
-        raise HTTPException(404, f"No matches found for {name}")
-
-    played = features[home | away].sort_values("Date")
-    if "Season" in played.columns:
-        wanted = sorted(played["Season"].astype(str).unique())[-seasons:]
-        played = played[played["Season"].astype(str).isin(wanted)]
-
-    points = []
-    for _, row in played.iterrows():
-        at_home = row["HomeTeam"] == name
-        rating = row.get("home_elo") if at_home else row.get("away_elo")
-        if pd.isna(rating):
-            continue
-        points.append(
-            EloPoint(
-                date=str(pd.Timestamp(row["Date"]).date()),
-                season=str(row.get("Season", "")),
-                elo=round(float(rating), 1),
-                opponent=str(row["AwayTeam"] if at_home else row["HomeTeam"]),
-                venue="H" if at_home else "A",
-            )
-        )
-    if not points:
-        raise HTTPException(404, f"No rated matches for {name}")
-
-    return EloHistory(team=name, current=points[-1].elo, points=points)
-
-
-@app.get("/teams/{name}/squad", response_model=list[PlayerRating])
-def team_squad(
-    name: str,
-    season: str | None = Query(None),
-) -> list[PlayerRating]:
-    """The players behind a team's rating, highest minutes first.
-
-    Shows who the eleven was built from, so the team number can be checked
-    against the players that produced it.
-    """
-    if state.players.empty:
-        raise HTTPException(404, "No player ratings loaded")
-
-    rows = state.players[
-        state.players["rated"] & (state.players["Team"].str.lower() == name.lower())
-    ]
-    if rows.empty:
-        raise HTTPException(404, f"Unknown team {name!r}")
-
-    # Not simply the newest season this player file has. Five matchweeks into a
-    # campaign barely anyone has cleared the minutes floor -- 181 rated players
-    # across all five leagues in 2026/27 -- so `max()` picked a season in which
-    # Liverpool had two rated players, a goalkeeper and a centre back. Team
-    # *ratings* already refuse a season that thin (`MIN_RATED_PLAYERS`), so the
-    # panel header read 2025/26 while the squad under it was 2026/27 and two
-    # names long.
-    if season is None:
-        counts = rows.groupby("Season").size()
-        enough = counts[counts >= MIN_RATED_PLAYERS]
-        season = enough.index.max() if not enough.empty else counts.index.max()
-    rows = rows[rows["Season"].astype(str) == str(season)]
-    return [_to_player(r) for _, r in rows.sort_values("minutes", ascending=False).iterrows()]
 
 
 #: Column names differ between the two sources; this maps each onto MatchResult.

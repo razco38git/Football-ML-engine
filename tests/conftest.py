@@ -37,3 +37,16 @@ def no_live_fixture_board(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> No
     refused, making the first visitor wait for a rebuild.
     """
     monkeypatch.setattr(api_app, "UPCOMING_BOARD_PATH", tmp_path / "upcoming_board.json")
+
+
+@pytest.fixture(autouse=True)
+def no_health_report(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test may run the end-of-job health checks.
+
+    They read the live data directory and write ``logs/health.json``; a test of
+    the daily or weekly job's control flow wants neither.
+    """
+    weekly = importlib.import_module("pipelines.weekly")
+    daily = importlib.import_module("pipelines.daily")
+    monkeypatch.setattr(weekly, "report_health", lambda: None)
+    monkeypatch.setattr(daily, "report_health", lambda: None)
