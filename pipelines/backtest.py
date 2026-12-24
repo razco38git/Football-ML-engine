@@ -188,6 +188,11 @@ def run_backtest(
         id_cols = [c for c in ("League", "Season", "Date", "HomeTeam", "AwayTeam") if c in test]
         pred_df = test[[*id_cols, "FTHG", "FTAG", "FTR"]].copy()
         pred_df[["prob_H", "prob_D", "prob_A"]] = probs
+        # The baseline each match was judged against, saved beside the forecast:
+        # it is fitted on that season's training rows, which the published file
+        # does not carry, so without it the base-rate RPS could not be
+        # recomputed from the file alone.
+        pred_df[["base_H", "base_D", "base_A"]] = base
         pred_df["mu_home"] = mu_h
         pred_df["mu_away"] = mu_a
 
@@ -250,6 +255,15 @@ def main() -> None:
         "--save-predictions",
         action="store_true",
         help="Write every walk-forward prediction to data/processed/.",
+    )
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=None,
+        help=(
+            "With --save-predictions, write there instead of data/processed/ -- "
+            "for a run that must not replace what the site is serving."
+        ),
     )
     args = parser.parse_args()
 
@@ -353,9 +367,11 @@ def main() -> None:
         # parses, so a short backtest would read as a worse one rather than a
         # broken one. A failure anywhere above never reaches here, so the
         # previous run's predictions survive it untouched.
-        out = PROCESSED_DIR / "backtest_predictions.csv"
+        out_dir = args.output_dir or PROCESSED_DIR
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out = out_dir / "backtest_predictions.csv"
         write_csv(preds, out)
-        write_json(_provenance(preds, path), META_PATH)
+        write_json(_provenance(preds, path), out_dir / META_PATH.name)
         print(f"\nWrote {len(preds):,} walk-forward predictions to {out.name}")
 
     print("\n=== Calibration ===")

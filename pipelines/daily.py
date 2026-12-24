@@ -80,6 +80,7 @@ from pipelines.weekly import (  # noqa: E402
     _configure_logging,
     _duration,
     reload_api,
+    report_health,
     run_step,
 )
 
@@ -260,7 +261,9 @@ def main() -> int:
                 holder() or "unknown",
             )
             return 0
-        return _run(args, started)
+        code = _run(args, started)
+        report_health()
+        return code
 
 
 def _run(args: argparse.Namespace, started: float) -> int:

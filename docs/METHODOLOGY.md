@@ -88,7 +88,8 @@ for season in test_seasons:          # pipelines/backtest.py
 ```
 
 Train on every prior season, predict one, advance. Twelve test seasons from
-1516, **20,108 matches**.
+1516, **20,507 matches** as of the run published in `results/` (the figures in
+§5 are recomputed from that file by `python -m pipelines.report`).
 
 *The figures in this section come from the walk-forward run of 2026-10-20
 against model `20261019-...064706962166Z`. `pipelines.backtest` is in neither
@@ -224,8 +225,8 @@ has 6 cells against 15 per win, so 1-1 is the single likeliest score in 67% of
 matches while the home side is usually the likeliest *winner*. Even a perfectly
 even match at 2.75 total goals gives the draw 0.280 against 0.360 each way — the
 draw leads only below about 2.0 total goals, and these leagues run 2.7–2.8. The
-highest draw probability in 20,108 backtested matches is 37.9%, and the draw was
-the top pick twice; the market made it favourite 7 times in 20,054.
+highest draw probability in 20,507 backtested matches is 37.3%, and the draw was
+the top pick twice; the market made it favourite 7 times in 20,501.
 
 ---
 
@@ -246,11 +247,13 @@ The last cumulative term is dropped because it is 1 for both; dividing by
 
 | | RPS | Log loss | Brier | Accuracy |
 |---|---|---|---|---|
-| base rate | 0.2299 | 1.0707 | 0.6477 | 44.09% |
-| **this model** | **0.1992** | **0.9808** | **0.5838** | **52.96%** |
-| bookmakers | 0.1949 | 0.9672 | 0.5746 | 53.87% |
+| base rate | 0.2302 | 1.0712 | 0.6480 | 44.11% |
+| **this model** | **0.1992** | **0.9805** | **0.5836** | **53.06%** |
+| bookmakers | 0.1950 | 0.9671 | 0.5744 | 53.89% |
 
-Exact scoreline right **12.9%** of the time.
+From the committed `results/backtest_predictions.csv.gz` (bookmakers on the
+20,501 matches with a full set of prices). Calibration by outcome, by league and
+for draws is in `docs/RESULTS.md`, generated from the same file.
 
 **Why not accuracy.** Model A says H 51 / D 25 / A 24; model B says H 90 / D 5 /
 A 5. Both pick home, so accuracy scores them identically — but if home loses, B
@@ -280,14 +283,13 @@ Draw probability against outcome, which is the bin most likely to hide a fudge:
 1. **Base rate** — the training-set frequencies, 44.1 / 25.1 / 30.8, on every
    match. Anything that cannot beat this has learned nothing.
 
-   Two conventions for this number appear in the project and differ in the
-   fourth decimal. **0.2299** is one global base rate fitted over all 20,108
-   matches, which is what the README headline quotes. **0.2301** is what
-   `run_backtest` records: each season's baseline comes from *that season's*
-   training set, pooled by match count, so it is the honest walk-forward
-   version and is what `EXPERIMENTS.md` reports. Neither is wrong; they answer
-   "what is the base rate" and "what would a base-rate forecaster have scored
-   walking forward".
+   Two conventions for this number once appeared in the project and differed
+   in the fourth decimal: a global base rate fitted over every backtested match
+   (0.2299 on the October run), and the walk-forward one `run_backtest`
+   records, where each season's baseline comes from *that season's* training
+   set. The global one quietly uses each season's own outcomes, so the
+   published figure is now the walk-forward one only — **0.2302** — saved per
+   match as `base_H/D/A` in the results file so it can be recomputed.
 2. **Always home** — accuracy 44.06%. An accuracy baseline only; it has no
    distribution to score.
 3. **Bookmaker closing odds**, de-vigged by proportional normalisation of
@@ -295,10 +297,10 @@ Draw probability against outcome, which is the bin most likely to hide a fudge:
    removal slightly over-corrects favourites and is more than good enough as a
    benchmark.
 
-The model covers **87.7%** of the RPS distance from the base rate to the market:
-`(0.2299 - 0.1992) / (0.2299 - 0.1949)`.
+The model covers **88.2%** of the RPS distance from the base rate to the market:
+`(0.2302 - 0.1992) / (0.2302 - 0.1950)`.
 
-The market is a strong benchmark, **not a theoretical ceiling.** It stays 0.0043
+The market is a strong benchmark, **not a theoretical ceiling.** It stays 0.0041
 ahead because it prices information this model does not have — team news,
 lineups, injuries — and the aggregated opinion of everyone betting into it.
 

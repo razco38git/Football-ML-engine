@@ -5,15 +5,25 @@ on:
     branches: [main]
   pull_request:
 
+# Read-only token: nothing in this workflow writes to the repository.
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.13 is what the project is developed and run on; 3.12 is the oldest
+        # interpreter the deployment image and contributors are likely to use.
+        python-version: ["3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python-version }}
           cache: pip
 
       # Deliberately not installing the `ingest` extra: soccerdata pulls
@@ -31,5 +41,38 @@ jobs:
       - name: Type check
         run: mypy src
 
+      # The match history is not in the repository, so the tests that need it
+      # skip here. The leakage invariants do not: they run against the
+      # synthetic world in `footballml.synthetic` as well, and the published
+      # figures are recomputed from the committed results file.
       - name: Test
-        run: pytest -v
+        run: pytest -v -rs
+
+      - name: Reproduce the published figures
+        run: python -m pipelines.report > /dev/null
+
+      - name: End-to-end demo on synthetic data
+        run: python -m pipelines.demo --quick
+
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      - name: Type check
+        run: npx tsc --noEmit
+
+      - name: Build
+        run: npm run build

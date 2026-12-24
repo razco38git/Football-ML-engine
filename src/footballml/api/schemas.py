@@ -37,6 +37,19 @@ class Health(BaseModel):
     #: as too far behind is a presentation decision and lives in the client.
     xg_through: date | None = None
 
+    #: Worst of `checks`: ``ok``, ``warn`` or ``fail``. Distinct from `status`,
+    #: which says the process is up; this says whether what it serves is current.
+    overall: str = "ok"
+    checks: list[HealthCheck] = Field(default_factory=list)
+
+
+class HealthCheck(BaseModel):
+    """One monitoring check; see `footballml.monitoring` for each threshold."""
+
+    name: str
+    status: str
+    detail: str
+
 
 class ModelInfo(BaseModel):
     version: str
@@ -729,9 +742,13 @@ class MatchResultPage(BaseModel):
 
 
 class PredictRequest(BaseModel):
-    home_team: str
-    away_team: str
-    league: str | None = Field(default=None, description="Inferred from the teams when omitted")
+    # Bounded: a club name is never long, and the name resolver compares the
+    # input against every known club, so an unbounded string is unbounded work.
+    home_team: str = Field(min_length=1, max_length=80)
+    away_team: str = Field(min_length=1, max_length=80)
+    league: str | None = Field(
+        default=None, max_length=8, description="Inferred from the teams when omitted"
+    )
     explain: bool = False
 
 

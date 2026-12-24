@@ -17,34 +17,63 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from footballml import synthetic
 from footballml.data import PROCESSED_DIR, load_team_match_history
 from footballml.features.build import build_match_features
 from footballml.features.rolling import add_team_form, prepare_team_match
 from footballml.models.match_model import feature_columns
 
 
-@pytest.fixture(scope="module")
-def tmh() -> pd.DataFrame:
-    """Two recent seasons across all five leagues.
+@pytest.fixture(scope="module", params=["synthetic", "real"])
+def world(request: pytest.FixtureRequest) -> tuple[pd.DataFrame, dict, pd.Timestamp]:
+    """Match history, the extra inputs to build it with, and a truncation cutoff.
 
-    The multi-league file, explicitly. These used to run against the default,
-    which is the legacy EPL-only `team_match_history.csv` -- 11,400 rows of one
-    division, ending 2025-05-25, with **no `League` column at all**. The model
-    trains on 58,286 rows across five. So the repo's most load-bearing test was
+    Two worlds, and every test below runs in both:
+
+    - **synthetic** -- generated in memory by `footballml.synthetic`, with the
+      real file's columns, promoted sides, a mid-history xG start, European
+      ties and a squad-strength table. Always runs, so the invariants hold in
+      CI, where the real data does not exist.
+    - **real** -- two recent seasons of the five-league file the model trains
+      on. Skips on a clean checkout.
+
+    The real world used to be the only one. It reads the multi-league file
+    explicitly: these tests once ran against the legacy EPL-only
+    `team_match_history.csv` -- one division, ending 2025-05-25, with **no
+    `League` column at all** -- so the repo's most load-bearing test was
     validating leakage on a dataset that shared neither the shape nor the span
-    of the real one, and in particular could not exercise any cross-league or
-    European path, because there were no leagues in it to cross.
+    of the real one.
     """
+    if request.param == "synthetic":
+        frame = synthetic.team_match_history()
+        extra = {
+            "european": synthetic.european_matches(frame),
+            "strength": synthetic.team_strength(frame),
+        }
+        # Mid-way through the middle season: history on both sides of it, a
+        # European tie on both sides of it, strength joined on both sides.
+        return frame, extra, pd.Timestamp("2023-10-15")
+
     path = PROCESSED_DIR / "team_match_history_all.csv"
     if not path.exists():
         pytest.skip("team_match_history_all.csv not built; run `pipelines.build_dataset`")
     df = load_team_match_history(path)
-    return df[df["Season"].astype(str).isin(["2324", "2425"])].copy()
+    return (
+        df[df["Season"].astype(str).isin(["2324", "2425"])].copy(),
+        {},
+        pd.Timestamp("2025-03-01"),
+    )
 
 
 @pytest.fixture(scope="module")
-def features(tmh: pd.DataFrame) -> pd.DataFrame:
-    return build_match_features(tmh)
+def tmh(world: tuple[pd.DataFrame, dict, pd.Timestamp]) -> pd.DataFrame:
+    return world[0]
+
+
+@pytest.fixture(scope="module")
+def features(world: tuple[pd.DataFrame, dict, pd.Timestamp]) -> pd.DataFrame:
+    frame, extra, _ = world
+    return build_match_features(frame, **extra)
 
 
 def _feature_cols(df: pd.DataFrame) -> list[str]:
@@ -52,29 +81,61 @@ def _feature_cols(df: pd.DataFrame) -> list[str]:
     return [c for c in df.columns if c not in ignore and pd.api.types.is_numeric_dtype(df[c])]
 
 
-def test_truncation_invariance(tmh: pd.DataFrame, features: pd.DataFrame) -> None:
+def _changed_columns(
+    full: pd.DataFrame, truncated: pd.DataFrame, cutoff: pd.Timestamp
+) -> list[str]:
+    """Feature columns whose pre-cutoff values differ between the two builds."""
+    key = ["Date", "HomeTeam", "AwayTeam"]
+    before = full[full["Date"] < cutoff].sort_values(key).reset_index(drop=True)
+    after = truncated.sort_values(key).reset_index(drop=True)
+    assert len(before) == len(after), "truncation changed the number of matches"
+    changed = []
+    for col in _feature_cols(before):
+        try:
+            pd.testing.assert_series_equal(before[col], after[col], check_names=False)
+        except AssertionError:
+            changed.append(col)
+    return changed
+
+
+def test_truncation_invariance(
+    world: tuple[pd.DataFrame, dict, pd.Timestamp], features: pd.DataFrame
+) -> None:
     """Features must not change when future matches are removed from the input.
 
     This is the definitive leakage check. We pick a cutoff, rebuild features
     using only data up to that cutoff, and require the overlapping rows to match
     the full-data build exactly.
     """
-    cutoff = pd.Timestamp("2025-03-01")
-    truncated = build_match_features(tmh[tmh["Date"] < cutoff].copy())
+    frame, extra, cutoff = world
+    assert (frame["Date"] >= cutoff).any(), "cutoff removes nothing; the test would be vacuous"
+    truncated = build_match_features(frame[frame["Date"] < cutoff].copy(), **extra)
 
-    key = ["Date", "HomeTeam", "AwayTeam"]
-    full_subset = features[features["Date"] < cutoff].sort_values(key).reset_index(drop=True)
-    trunc_subset = truncated.sort_values(key).reset_index(drop=True)
+    leaked = _changed_columns(features, truncated, cutoff)
+    assert not leaked, f"features changed when future data was removed -- leakage: {leaked}"
 
-    assert len(full_subset) == len(trunc_subset), "truncation changed the number of matches"
 
-    for col in _feature_cols(full_subset):
-        pd.testing.assert_series_equal(
-            full_subset[col],
-            trunc_subset[col],
-            check_names=False,
-            obj=f"feature {col!r} changed when future data was removed -- leakage",
-        )
+def test_truncation_check_catches_a_planted_leak() -> None:
+    """The check above, shown to fail on a leak we plant on purpose.
+
+    A guard that has never been seen to fire proves nothing. Here a column is
+    added that reads each home side's *next* home result -- the textbook leak
+    of a rolling window shifted the wrong way -- and the same comparison must
+    name it, and only it.
+    """
+    frame = synthetic.team_match_history(leagues=("E0",), seasons=("2324",), seed=3)
+    cutoff = pd.Timestamp("2023-10-15")
+
+    def leaky_build(history: pd.DataFrame) -> pd.DataFrame:
+        built = build_match_features(history, european=None)
+        built = built.sort_values("Date")
+        built["leak_next_home_goals"] = built.groupby("HomeTeam")["FTHG"].shift(-1)
+        return built
+
+    full = leaky_build(frame)
+    truncated = leaky_build(frame[frame["Date"] < cutoff].copy())
+
+    assert _changed_columns(full, truncated, cutoff) == ["leak_next_home_goals"]
 
 
 def test_form_excludes_current_match(tmh: pd.DataFrame) -> None:

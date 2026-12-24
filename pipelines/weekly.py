@@ -304,6 +304,29 @@ def _summary_lines(output: str | None) -> list[str]:
     return [*flagged, *tail]
 
 
+def report_health() -> None:
+    """Log the monitoring checks at the end of a run. Never changes its outcome.
+
+    The checks describe the site, not this run: a source that has been down
+    for a month fails them every day, and turning that into a failed job would
+    retry a run that did its own work correctly. So they are logged -- a
+    warning per check that is not ``ok`` -- and written to ``logs/health.json``
+    by `pipelines.healthcheck`, which is where a scheduled task or a person
+    looks.
+    """
+    try:
+        from pipelines import healthcheck
+
+        checks = healthcheck.gather()
+        healthcheck.write(checks)
+    except Exception:  # noqa: BLE001 - a broken health report must not break the job
+        logger.exception("Could not run the health checks")
+        return
+    for check in checks:
+        log = logger.info if check.status == "ok" else logger.warning
+        log("health %-9s %-4s %s", check.name, check.status, check.detail)
+
+
 def reload_api(url: str = API_URL, timeout: float = 120.0) -> bool:
     """Ask a running API to re-read the files this run rewrote.
 
@@ -317,8 +340,14 @@ def reload_api(url: str = API_URL, timeout: float = 120.0) -> bool:
     """
     logger.info("--> %s (tell the site to pick up the new data)", RELOAD)
     try:
+        # The admin route accepts loopback callers on a home install; if a
+        # token has been configured (see `footballml.api.security`), send it.
+        headers = {}
+        token = os.environ.get("FOOTBALLIQ_ADMIN_TOKEN", "").strip()
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
         with urlopen(  # noqa: S310 - fixed localhost URL
-            Request(f"{url}/admin/reload", method="POST"), timeout=timeout
+            Request(f"{url}/admin/reload", method="POST", headers=headers), timeout=timeout
         ) as response:
             logger.info("    API reloaded: %s", response.read().decode("utf-8")[:200])
         return True
@@ -403,7 +432,9 @@ def main() -> int:
                 holder() or "unknown",
             )
             return 1
-        return _run(args, wanted, log_path, started)
+        code = _run(args, wanted, log_path, started)
+        report_health()
+        return code
 
 
 #: How long the weekly run waits for a daily run to finish. The daily job's

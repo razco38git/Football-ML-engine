@@ -322,6 +322,19 @@ export interface Health {
    *  has been down for days", which read the same on a match card and want
    *  opposite things from the reader. Null before the first build. */
   xg_through?: string | null;
+
+  /** Worst of `checks`. Optional because an API started before it existed
+   *  does not send it. */
+  overall?: 'ok' | 'warn' | 'fail';
+  /** The monitoring checks: data freshness, model age, live accuracy against
+   *  the backtest. See `footballml.monitoring`. */
+  checks?: HealthCheck[];
+}
+
+export interface HealthCheck {
+  name: string;
+  status: 'ok' | 'warn' | 'fail';
+  detail: string;
 }
 
 export class ApiError extends Error {

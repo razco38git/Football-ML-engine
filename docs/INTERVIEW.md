@@ -31,16 +31,17 @@ and twelve EA FC editions for player ratings. Those produce 34,695
 player-seasons (23,846 clear the rating gates, covering 9,784 players) and 1,170
 team-seasons, which become 235 model features.
 
-Measured on a walk-forward backtest of ~20,000 matches:
+Measured on a walk-forward backtest of 20,507 matches (`docs/RESULTS.md`,
+recomputed in CI from the committed results):
 
 | | RPS | Accuracy |
 |---|---|---|
-| base rate | 0.2299 | 44.1% |
-| **this model** | **0.1992** | **52.9%** |
+| base rate | 0.2302 | 44.1% |
+| **this model** | **0.1992** | **53.1%** |
 | bookmakers | 0.1950 | 53.9% |
 
 It covers 88% of the distance from guessing to the bookmaker benchmark. The
-remaining 0.0042 is, as far as I can measure, information rather than method —
+remaining 0.0041 is, as far as I can measure, information rather than method —
 the argument for that is question 7.1.
 
 ### Q. Why predict goals instead of classifying the outcome?
@@ -95,7 +96,7 @@ accuracy, which is the distribution getting better while the argmax does not.
 On its own, nothing — RPS has no absolute scale. It means something against
 three reference points measured on the identical fixtures:
 
-- **0.2299** — the base-rate forecast, the long-run 44/25/31 split applied to
+- **0.2302** — the base-rate forecast, each season's training-set 44/25/31 split applied to
   every match. This is the real "do nothing" baseline.
 - **0.1950** — bookmaker closing odds, de-vigged.
 - **0.1992** — this model.
@@ -1003,7 +1004,7 @@ fold and would otherwise have shipped in a published table.
 
 ### Q. Several of your experiments end in "no-ship" or "inconclusive". Does anything ever work?
 
-The model works — 0.1992 against a 0.2299 baseline, 88% of the way to the
+The model works — 0.1992 against a 0.2302 baseline, 88% of the way to the
 bookmakers. What mostly does not work is the *next* idea, and that is the
 expected shape once a system is near the ceiling of its data.
 
@@ -1064,13 +1065,14 @@ artifact trained without Elo once could not produce `home_elo` and every
 instead of a broken site.
 
 Predictions made before kickoff are stored and scored afterwards, so the accuracy
-page is a real track record rather than a backtest replay. That currently stands
-at **83 settled matches, RPS 0.1765** — better than the backtest's 0.1992, and
-far too small a sample to claim as an improvement.
+page is a real track record rather than a backtest replay. On 24 December 2026
+it stood at **534 settled matches, RPS 0.2001** — in line with the backtest's
+0.1992, and monitored: `/health` fails its live-accuracy check if recent RPS
+drifts more than three standard errors above the backtest.
 
 ### Q. How is it tested?
 
-748 tests, ruff clean. The ones that matter are not unit tests of functions:
+About 1,375 tests, ruff and mypy clean, run in CI on Python 3.12 and 3.13. The ones that matter are not unit tests of functions:
 
 - `test_truncation_invariance` rebuilds the whole feature table from truncated
   data and demands identical rows — the leakage invariant.

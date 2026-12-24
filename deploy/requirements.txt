@@ -1,0 +1,18 @@
+# Exact versions for the serving image. The model is a pickle, and a pickle is
+# only safe to load under the library versions that wrote it -- scikit-learn in
+# particular makes no promise across releases. These match the environment the
+# current model was trained in; bump them together with a retrain, never alone.
+numpy==2.5.3
+pandas==3.0.5
+scipy==1.18.1
+scikit-learn==1.9.1
+joblib==1.6.0
+PyYAML==6.0.3
+requests==2.34.2
+fastapi==0.141.1
+starlette==1.6.0
+pydantic==2.13.5
+uvicorn==0.53.0
+httptools==0.8.0
+shap==0.52.0
+numba==0.67.0
